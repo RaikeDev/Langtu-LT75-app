@@ -8,16 +8,24 @@ mod hid;
 mod image;
 mod keyboard;
 mod keys;
+mod lang;
 mod pages;
 mod store;
 mod usb;
 
+use lang::{tr, trf};
 use std::error::Error;
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const TITLE: &str = "LANGTU LT75 Pro";
-const USAGE: &str = "Использование: langtu-screen [status | clock | light RRGGBB 1–5 | preview ФАЙЛ | upload ФАЙЛ | check-file ФАЙЛ]";
+
+fn usage() -> &'static str {
+    tr(
+        "Usage: langtu-screen [status | clock | light RRGGBB 1–5 | preview FILE | upload FILE | check-file FILE]",
+        "Использование: langtu-screen [status | clock | light RRGGBB 1–5 | preview ФАЙЛ | upload ФАЙЛ | check-file ФАЙЛ]",
+    )
+}
 
 fn upload(path: &Path) -> Result<String> {
     usb::device()?;
@@ -33,20 +41,29 @@ fn upload_payload(slot: u8, payload: &[u8], progress: impl Fn(f64)) -> Result<St
     if settings != usb::Settings::default() {
         usb::settings(settings)?;
     }
-    Ok(format!(
+    Ok(trf!(
+        "Written to slot {slot}. Turn the knob to switch between screens.",
         "Записано в слот {slot}. Листай экранчики колёсиком."
     ))
 }
 
 fn clock() -> Result<String> {
     usb::clock()?;
-    Ok("Клавиатура приняла системное время в 24-часовом формате.".into())
+    Ok(tr(
+        "The keyboard accepted the system time in 24-hour format.",
+        "Клавиатура приняла системное время в 24-часовом формате.",
+    )
+    .into())
 }
 
 fn color_argument(value: &str) -> Result<[u8; 3]> {
     let value = value.trim_start_matches('#');
     if value.len() != 6 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Укажи цвет в формате RRGGBB.".into());
+        return Err(tr(
+            "Enter the colour as RRGGBB.",
+            "Укажи цвет в формате RRGGBB.",
+        )
+        .into());
     }
     Ok([
         u8::from_str_radix(&value[..2], 16)?,
@@ -58,12 +75,16 @@ fn color_argument(value: &str) -> Result<[u8; 3]> {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
+        println!("{}", usage());
         return Ok(());
     }
     #[cfg(unix)]
     if unsafe { libc::geteuid() } == 0 {
-        return Err("Запусти интерфейс от обычного пользователя.".into());
+        return Err(tr(
+            "Run the program as a regular user.",
+            "Запусти интерфейс от обычного пользователя.",
+        )
+        .into());
     }
     match args.as_slice() {
         [] => Ok(editor::run(None)?),
@@ -74,15 +95,28 @@ fn run() -> Result<()> {
         }
         [arg] if arg == "status" => {
             usb::check_access()?;
-            println!("LT75 Pro подключена. Оба служебных USB-интерфейса доступны.");
+            println!(
+                "{}",
+                tr(
+                    "LT75 Pro is connected. Both of its service USB interfaces are available.",
+                    "LT75 Pro подключена. Оба служебных USB-интерфейса доступны."
+                )
+            );
             Ok(())
         }
         [arg, color, level] if arg == "light" => {
-            let color = color_argument(color.to_str().ok_or("Некорректный цвет.")?)?;
+            let color = color_argument(
+                color
+                    .to_str()
+                    .ok_or(tr("Invalid colour.", "Некорректный цвет."))?,
+            )?;
             let level = level
                 .to_str()
                 .and_then(|level| level.parse().ok())
-                .ok_or("Яркость должна быть от 1 до 5.")?;
+                .ok_or(tr(
+                    "Brightness must be from 1 to 5.",
+                    "Яркость должна быть от 1 до 5.",
+                ))?;
             store::apply(&store::Section::Light(usb::Light {
                 mode: 1,
                 color,
@@ -91,7 +125,13 @@ fn run() -> Result<()> {
                 speed: 3,
                 reverse: false,
             }))?;
-            println!("Клавиатура применила цвет подсветки.");
+            println!(
+                "{}",
+                tr(
+                    "The keyboard applied the lighting colour.",
+                    "Клавиатура применила цвет подсветки."
+                )
+            );
             Ok(())
         }
         [arg, path] if arg == "upload" => {
@@ -102,13 +142,17 @@ fn run() -> Result<()> {
             let (slot, payload) = image::prepare(Path::new(path))?;
             image::validate(slot, &payload)?;
             println!(
-                "135×240, кадров: {}, слот: {slot}, блоков: {}",
-                payload[0],
-                payload.len() / image::CHUNK
+                "{}",
+                trf!(
+                    "135×240, frames: {}, slot: {slot}, blocks: {}",
+                    "135×240, кадров: {}, слот: {slot}, блоков: {}",
+                    payload[0],
+                    payload.len() / image::CHUNK
+                )
             );
             Ok(())
         }
-        _ => Err(USAGE.into()),
+        _ => Err(usage().into()),
     }
 }
 

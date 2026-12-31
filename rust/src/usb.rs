@@ -2,6 +2,7 @@ pub use crate::hid::device;
 use crate::hid::{Hid, open};
 use crate::image::CHUNK;
 use crate::keys::{Action, KEYS};
+use crate::lang::{tr, trf};
 use gtk::glib;
 use std::io;
 use std::thread::sleep;
@@ -13,8 +14,19 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const REPORT_PAUSE: Duration = Duration::from_millis(35);
 const TRAILER: [u8; 2] = [0xaa, 0x55];
 const SETTINGS: u8 = 0x17;
-pub const NOT_CONNECTED: &str = "Подключи LT75 Pro кабелем USB‑C и выбери проводной режим.";
-pub const SEVERAL: &str = "Подключена более чем одна LT75 Pro.";
+pub fn not_connected() -> io::Error {
+    failure(tr(
+        "Connect the LT75 Pro with a USB‑C cable and switch it to wired mode.",
+        "Подключи LT75 Pro кабелем USB‑C и выбери проводной режим.",
+    ))
+}
+
+pub fn several() -> io::Error {
+    failure(tr(
+        "More than one LT75 Pro is connected.",
+        "Подключена более чем одна LT75 Pro.",
+    ))
+}
 
 pub fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -47,16 +59,18 @@ fn command(control: &Hid, opcode: u8, slot: u8, argument: u16) -> io::Result<()>
             return Ok(());
         }
     }
-    Err(failure(format!(
+    Err(failure(trf!(
+        "The keyboard did not confirm command {opcode:02x}.",
         "Клавиатура не подтвердила команду {opcode:02x}."
     )))
 }
 
 fn operation(control: &Hid, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     if !control.lock()? {
-        return Err(failure(
+        return Err(failure(tr(
+            "Another program is using the keyboard. Close it and try again.",
             "Клавиатура занята другой программой. Закрой её и повтори.",
-        ));
+        )));
     }
     let result = command(control, 0x18, 0, 0).and_then(|()| action());
     let finish = command(control, 0x02, 0, 0);
@@ -67,8 +81,12 @@ pub fn clock() -> io::Result<()> {
     let control = open(&device()?, 3)?;
     operation(&control, || {
         command(&control, 0x28, 0, 1)?;
-        let now = glib::DateTime::now_local()
-            .map_err(|_| failure("Не удалось прочитать системное время."))?;
+        let now = glib::DateTime::now_local().map_err(|_| {
+            failure(tr(
+                "Could not read the system time.",
+                "Не удалось прочитать системное время.",
+            ))
+        })?;
         let values = [
             now.year() % 100,
             now.month(),
@@ -118,15 +136,23 @@ pub enum Motion {
 }
 
 pub struct Effect {
-    pub name: &'static str,
+    pub english: &'static str,
+    pub russian: &'static str,
     pub mode: u8,
     pub colored: bool,
     pub motion: Motion,
 }
 
-const fn effect(name: &'static str, mode: u8, colored: bool, motion: Motion) -> Effect {
+const fn effect(
+    english: &'static str,
+    russian: &'static str,
+    mode: u8,
+    colored: bool,
+    motion: Motion,
+) -> Effect {
     Effect {
-        name,
+        english,
+        russian,
         mode,
         colored,
         motion,
@@ -135,27 +161,57 @@ const fn effect(name: &'static str, mode: u8, colored: bool, motion: Motion) -> 
 
 pub const PER_KEY: u8 = 0x80;
 pub const EFFECTS: [Effect; 21] = [
-    effect("Постоянный свет", 1, true, Motion::Still),
-    effect("Вспышка нажатия", 2, true, Motion::Speed),
-    effect("Затухание нажатия", 3, true, Motion::Speed),
-    effect("Мерцание", 4, true, Motion::Speed),
-    effect("Падение", 5, true, Motion::Speed),
-    effect("Разноцветные переливы", 6, false, Motion::Speed),
-    effect("Дыхание", 7, true, Motion::Speed),
-    effect("Смена спектра", 8, false, Motion::Speed),
-    effect("Волна от центра", 9, true, Motion::Speed),
-    effect("Прокрутка", 10, true, Motion::Vertical),
-    effect("Бегущая волна", 11, true, Motion::Horizontal),
-    effect("Вращение", 12, true, Motion::Horizontal),
-    effect("Взрыв", 13, true, Motion::Speed),
-    effect("Запуск", 14, true, Motion::Speed),
-    effect("Круги на воде", 15, true, Motion::Speed),
-    effect("Поток", 16, true, Motion::Horizontal),
-    effect("Пульсация", 17, true, Motion::Speed),
-    effect("Наклонная волна", 18, true, Motion::Horizontal),
-    effect("Челнок", 19, true, Motion::Speed),
-    effect("Свой цвет клавиш", PER_KEY, false, Motion::Still),
-    effect("Выключено", 0, false, Motion::Still),
+    effect("Static", "Постоянный свет", 1, true, Motion::Still),
+    effect(
+        "Light up on press",
+        "Вспышка нажатия",
+        2,
+        true,
+        Motion::Speed,
+    ),
+    effect(
+        "Fade out on press",
+        "Затухание нажатия",
+        3,
+        true,
+        Motion::Speed,
+    ),
+    effect("Glitter", "Мерцание", 4, true, Motion::Speed),
+    effect("Falling", "Падение", 5, true, Motion::Speed),
+    effect(
+        "Colourful",
+        "Разноцветные переливы",
+        6,
+        false,
+        Motion::Speed,
+    ),
+    effect("Breathing", "Дыхание", 7, true, Motion::Speed),
+    effect("Spectrum", "Смена спектра", 8, false, Motion::Speed),
+    effect("Outward", "Волна от центра", 9, true, Motion::Speed),
+    effect("Scrolling", "Прокрутка", 10, true, Motion::Vertical),
+    effect("Rolling", "Бегущая волна", 11, true, Motion::Horizontal),
+    effect("Rotating", "Вращение", 12, true, Motion::Horizontal),
+    effect("Explosion", "Взрыв", 13, true, Motion::Speed),
+    effect("Launch", "Запуск", 14, true, Motion::Speed),
+    effect("Ripples", "Круги на воде", 15, true, Motion::Speed),
+    effect("Flowing", "Поток", 16, true, Motion::Horizontal),
+    effect("Pulsating", "Пульсация", 17, true, Motion::Speed),
+    effect(
+        "Tilted wave",
+        "Наклонная волна",
+        18,
+        true,
+        Motion::Horizontal,
+    ),
+    effect("Shuttle", "Челнок", 19, true, Motion::Speed),
+    effect(
+        "Per-key colours",
+        "Свой цвет клавиш",
+        PER_KEY,
+        false,
+        Motion::Still,
+    ),
+    effect("Off", "Выключено", 0, false, Motion::Still),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,9 +228,17 @@ fn light_report(light: Light) -> io::Result<Report> {
     let effect = EFFECTS
         .iter()
         .find(|effect| effect.mode == light.mode)
-        .ok_or_else(|| failure("Неизвестный эффект подсветки."))?;
+        .ok_or_else(|| {
+            failure(tr(
+                "Unknown lighting effect.",
+                "Неизвестный эффект подсветки.",
+            ))
+        })?;
     if !(1..=5).contains(&light.brightness) || !(1..=5).contains(&light.speed) {
-        return Err(failure("Яркость и скорость должны быть от 1 до 5."));
+        return Err(failure(tr(
+            "Brightness and speed must be from 1 to 5.",
+            "Яркость и скорость должны быть от 1 до 5.",
+        )));
     }
     let mut report = [0; REPORT_SIZE];
     report[0] = light.mode;
@@ -264,7 +328,10 @@ impl Default for Settings {
 
 fn settings_report(settings: Settings) -> io::Result<Report> {
     if settings.sleep > 3 || !(1..=5).contains(&settings.response) {
-        return Err(failure("Недопустимые параметры клавиатуры."));
+        return Err(failure(tr(
+            "Invalid keyboard settings.",
+            "Недопустимые параметры клавиатуры.",
+        )));
     }
     let mut report = [0; REPORT_SIZE];
     report[1..5].copy_from_slice(&[
@@ -323,7 +390,8 @@ pub fn upload(slot: u8, payload: &[u8], progress: impl Fn(f64)) -> io::Result<()
                     Some(reply) if is_chunk_ack(&reply) => break,
                     Some(_) => {}
                     None => {
-                        return Err(failure(format!(
+                        return Err(failure(trf!(
+                            "The keyboard did not confirm block {}.",
                             "Клавиатура не подтвердила блок {}.",
                             index + 1
                         )));

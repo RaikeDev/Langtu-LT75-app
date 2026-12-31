@@ -1,6 +1,7 @@
 //! Keyboard access through the Windows HID driver.
 
-use crate::usb::{NOT_CONNECTED, REPORT_SIZE, Report, SEVERAL, failure};
+use crate::lang::{tr, trf};
+use crate::usb::{REPORT_SIZE, Report, failure, not_connected, several};
 use hidapi::{DeviceInfo, HidApi, HidDevice, HidError};
 use std::cell::OnceCell;
 use std::fs::{File, TryLockError};
@@ -13,7 +14,10 @@ pub struct Hid {
 }
 
 fn usb_error(error: HidError) -> io::Error {
-    failure(format!("Ошибка связи с клавиатурой: {error}"))
+    failure(trf!(
+        "Keyboard communication error: {error}",
+        "Ошибка связи с клавиатурой: {error}"
+    ))
 }
 
 /// The service interfaces of the only connected keyboard.
@@ -32,9 +36,9 @@ pub fn device() -> io::Result<Vec<DeviceInfo>> {
         .cloned()
         .collect();
     match found.len() {
-        0 => Err(failure(NOT_CONNECTED)),
+        0 => Err(not_connected()),
         1 | 2 => Ok(found),
-        _ => Err(failure(SEVERAL)),
+        _ => Err(several()),
     }
 }
 
@@ -42,7 +46,12 @@ pub fn open(device: &[DeviceInfo], interface: i32) -> io::Result<Hid> {
     let info = device
         .iter()
         .find(|info| info.interface_number() == interface)
-        .ok_or_else(|| failure("Служебный HID-интерфейс экранчика отсутствует."))?;
+        .ok_or_else(|| {
+            failure(tr(
+                "The service HID interface of the screen is missing.",
+                "Служебный HID-интерфейс экранчика отсутствует.",
+            ))
+        })?;
     let api = HidApi::new().map_err(usb_error)?;
     Ok(Hid {
         device: info.open_device(&api).map_err(usb_error)?,

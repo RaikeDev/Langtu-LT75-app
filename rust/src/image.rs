@@ -1,3 +1,4 @@
+use crate::lang::{tr, trf};
 use ::image::codecs::{gif::GifDecoder, webp::WebPDecoder};
 use ::image::metadata::Orientation;
 use ::image::{
@@ -85,10 +86,18 @@ fn animation(source: Frames) -> Result<Document> {
     for source in source {
         let source = source?;
         if frames.len() == MAX_FRAMES {
-            return Err(format!("Допускается до {MAX_FRAMES} кадров.").into());
+            return Err(trf!(
+                "At most {MAX_FRAMES} frames are allowed.",
+                "Допускается до {MAX_FRAMES} кадров."
+            )
+            .into());
         }
         if Instant::now() > deadline {
-            return Err("Изображение обрабатывается слишком долго.".into());
+            return Err(tr(
+                "The image takes too long to process.",
+                "Изображение обрабатывается слишком долго.",
+            )
+            .into());
         }
         let (numerator, denominator) = source.delay().numer_denom_ms();
         let ms = numerator / denominator;
@@ -100,7 +109,7 @@ fn animation(source: Frames) -> Result<Document> {
         ));
     }
     if frames.is_empty() {
-        return Err("В файле нет кадров.".into());
+        return Err(tr("The file has no frames.", "В файле нет кадров.").into());
     }
     Ok(Document { frames, delays })
 }
@@ -114,7 +123,10 @@ fn decode(data: &[u8]) -> Result<Document> {
                 ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
             )
         })
-        .ok_or("Поддерживаются PNG, JPEG, WebP и GIF.")?;
+        .ok_or(tr(
+            "PNG, JPEG, WebP and GIF are supported.",
+            "Поддерживаются PNG, JPEG, WebP и GIF.",
+        ))?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -144,18 +156,30 @@ fn decode(data: &[u8]) -> Result<Document> {
 pub fn load(path: &Path) -> Result<Document> {
     // Checked before opening, which would wait forever on a pipe.
     if !std::fs::metadata(path)?.is_file() {
-        return Err("Выбери обычный файл изображения.".into());
+        return Err(tr(
+            "Choose a regular image file.",
+            "Выбери обычный файл изображения.",
+        )
+        .into());
     }
     let mut data = Vec::new();
     File::open(path)?
         .take(FILE_LIMIT + 1)
         .read_to_end(&mut data)?;
     if data.len() as u64 > FILE_LIMIT {
-        return Err("Выбери обычный файл размером до 32 МБ.".into());
+        return Err(tr(
+            "Choose a regular file of up to 32 MB.",
+            "Выбери обычный файл размером до 32 МБ.",
+        )
+        .into());
     }
     decode(&data).map_err(|error| {
         if error.is::<::image::ImageError>() {
-            format!("Не удалось открыть изображение: {error}").into()
+            trf!(
+                "Could not open the image: {error}",
+                "Не удалось открыть изображение: {error}"
+            )
+            .into()
         } else {
             error
         }
@@ -267,12 +291,19 @@ pub fn prepare(path: &Path) -> Result<(u8, Vec<u8>)> {
 }
 
 pub fn validate(slot: u8, payload: &[u8]) -> Result<()> {
-    let count = usize::from(*payload.first().ok_or("Пустой файл для экранчика.")?);
+    let count = usize::from(*payload.first().ok_or(tr(
+        "The data for the screen is empty.",
+        "Пустой файл для экранчика.",
+    ))?);
     if !((matches!(slot, 2 | 3) && count == 1) || (slot == 1 && (1..=MAX_FRAMES).contains(&count)))
         || (HEADER + count * FRAME).next_multiple_of(CHUNK) != payload.len()
         || payload[1..1 + count].contains(&0)
     {
-        return Err("Недопустимый кадр или слот экранчика.".into());
+        return Err(tr(
+            "Invalid screen frame or slot.",
+            "Недопустимый кадр или слот экранчика.",
+        )
+        .into());
     }
     Ok(())
 }

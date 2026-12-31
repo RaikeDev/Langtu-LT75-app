@@ -1,5 +1,6 @@
 use crate::Result;
 use crate::keys::{Action, KEYS};
+use crate::lang::trf;
 use crate::usb::{self, Light, Settings};
 use gtk::glib;
 use std::path::{Path, PathBuf};
@@ -40,9 +41,12 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 fn read(path: &Path) -> Result<glib::KeyFile> {
     let file = glib::KeyFile::new();
     match file.load_from_file(path, glib::KeyFileFlags::NONE) {
-        Err(error) if !error.matches(glib::FileError::Noent) => {
-            Err(format!("Не удалось прочитать {}: {error}", path.display()).into())
-        }
+        Err(error) if !error.matches(glib::FileError::Noent) => Err(trf!(
+            "Could not read {}: {error}",
+            "Не удалось прочитать {}: {error}",
+            path.display()
+        )
+        .into()),
         _ => Ok(file),
     }
 }
@@ -139,23 +143,43 @@ pub fn load() -> Result<Saved> {
     Ok(parse(&read(&path())?))
 }
 
+/// The interface language chosen in the settings: "ru", "en" or nothing for the system one.
+pub fn language() -> Option<String> {
+    // Not `read`: its error message would need the language that is being looked up.
+    let file = glib::KeyFile::new();
+    file.load_from_file(path(), glib::KeyFileFlags::NONE).ok()?;
+    Some(file.string("app", "language").ok()?.into())
+}
+
+pub fn set_language(language: &str) -> Result<()> {
+    let path = path();
+    let file = read(&path)?;
+    file.set_string("app", "language", language);
+    save(&file, &path).map_err(Into::into)
+}
+
+fn save(file: &glib::KeyFile, path: &Path) -> std::result::Result<(), String> {
+    std::fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
+    file.save_to_file(path).map_err(|error| error.to_string())
+}
+
 /// Writes the settings to the keyboard and remembers them.
 pub fn apply(section: &Section) -> Result<()> {
     let path = path();
-    let file = read(&path)?;
+    // An unreadable file must stop the write before it reaches the keyboard.
+    read(&path)?;
     match section {
         Section::Light(light) => usb::lighting(*light)?,
         Section::Colors(colors) => usb::key_colors(colors)?,
         Section::Actions(actions) => usb::key_actions(actions)?,
         Section::Settings(settings) => usb::settings(*settings)?,
     }
+    // Read again: the language may have been changed during the write.
+    let file = read(&path)?;
     update(&file, section);
-    std::fs::create_dir_all(path.parent().unwrap())
-        .map_err(|error| error.to_string())
-        .and_then(|()| file.save_to_file(&path).map_err(|error| error.to_string()))
+    save(&file, &path)
         .map_err(|error| {
-            format!(
-                "Клавиатура приняла настройки, но сохранить их на компьютере не удалось: {error}"
+            trf!("The keyboard accepted the settings, but they could not be saved on the computer: {error}", "Клавиатура приняла настройки, но сохранить их на компьютере не удалось: {error}"
             )
             .into()
         })

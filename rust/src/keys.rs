@@ -1,3 +1,5 @@
+use crate::lang::tr;
+
 /// One key of the ANSI layout. Positions and widths are in quarters of a normal key.
 pub struct Key {
     pub label: &'static str,
@@ -16,6 +18,16 @@ const fn key(label: &'static str, code: u8, index: u8, row: u8, column: u8, widt
         row,
         column,
         width,
+    }
+}
+
+impl Key {
+    pub fn name(&self) -> &'static str {
+        if self.label == "Space" {
+            tr("Space", "Пробел")
+        } else {
+            self.label
+        }
     }
 }
 
@@ -94,7 +106,7 @@ pub const KEYS: [Key; 80] = [
     key("Ctrl", 0xe0, 91, 5, 0, 5),
     key("Win", 0xe3, 92, 5, 5, 5),
     key("Alt", 0xe2, 93, 5, 10, 5),
-    key("Пробел", 0x2c, 94, 5, 15, 25),
+    key("Space", 0x2c, 94, 5, 15, 25),
     key("Alt", 0xe6, 95, 5, 40, 4),
     key("Fn", FN, 96, 5, 44, 4),
     key("Ctrl", 0xe4, 98, 5, 48, 4),
@@ -149,60 +161,64 @@ impl Action {
     }
 }
 
-const NAMED: [(&str, [u8; 3]); 38] = [
-    ("Отключить клавишу", [5, 3, 0]),
-    ("Print Screen", [2, 0, 0x46]),
-    ("Scroll Lock", [2, 0, 0x47]),
-    ("Pause", [2, 0, 0x48]),
-    ("Insert", [2, 0, 0x49]),
-    ("Home", [2, 0, 0x4a]),
-    ("End", [2, 0, 0x4d]),
-    ("Меню", [2, 0, 0x65]),
-    ("Правый Win", [2, 0x80, 0]),
-    ("Левая кнопка мыши", [1, 1, 1]),
-    ("Правая кнопка мыши", [1, 1, 2]),
-    ("Средняя кнопка мыши", [1, 1, 4]),
-    ("Четвёртая кнопка мыши", [1, 1, 8]),
-    ("Пятая кнопка мыши", [1, 1, 16]),
-    ("Колесо вверх", [1, 3, 1]),
-    ("Колесо вниз", [1, 3, 0xff]),
-    ("Воспроизведение или пауза", [3, 0xcd, 0]),
-    ("Остановить", [3, 0xb7, 0]),
-    ("Предыдущий трек", [3, 0xb6, 0]),
-    ("Следующий трек", [3, 0xb5, 0]),
-    ("Громче", [3, 0xe9, 0]),
-    ("Тише", [3, 0xea, 0]),
-    ("Выключить звук", [3, 0xe2, 0]),
-    ("Калькулятор", [3, 0x92, 1]),
-    ("Мой компьютер", [3, 0x94, 1]),
-    ("Почта", [3, 0x8a, 1]),
-    ("Num Lock", [2, 0, 0x53]),
-    ("Num 0", [2, 0, 0x62]),
-    ("Num 1", [2, 0, 0x59]),
-    ("Num 2", [2, 0, 0x5a]),
-    ("Num 3", [2, 0, 0x5b]),
-    ("Num 4", [2, 0, 0x5c]),
-    ("Num 5", [2, 0, 0x5d]),
-    ("Num 6", [2, 0, 0x5e]),
-    ("Num 7", [2, 0, 0x5f]),
-    ("Num 8", [2, 0, 0x60]),
-    ("Num 9", [2, 0, 0x61]),
-    ("Num Enter", [2, 0, 0x58]),
+const NAMED: [(&str, &str, [u8; 3]); 38] = [
+    ("Disable the key", "Отключить клавишу", [5, 3, 0]),
+    ("Print Screen", "Print Screen", [2, 0, 0x46]),
+    ("Scroll Lock", "Scroll Lock", [2, 0, 0x47]),
+    ("Pause", "Pause", [2, 0, 0x48]),
+    ("Insert", "Insert", [2, 0, 0x49]),
+    ("Home", "Home", [2, 0, 0x4a]),
+    ("End", "End", [2, 0, 0x4d]),
+    ("Menu", "Меню", [2, 0, 0x65]),
+    ("Right Win", "Правый Win", [2, 0x80, 0]),
+    ("Left mouse button", "Левая кнопка мыши", [1, 1, 1]),
+    ("Right mouse button", "Правая кнопка мыши", [1, 1, 2]),
+    ("Middle mouse button", "Средняя кнопка мыши", [1, 1, 4]),
+    ("Mouse button 4", "Четвёртая кнопка мыши", [1, 1, 8]),
+    ("Mouse button 5", "Пятая кнопка мыши", [1, 1, 16]),
+    ("Scroll up", "Колесо вверх", [1, 3, 1]),
+    ("Scroll down", "Колесо вниз", [1, 3, 0xff]),
+    ("Play or pause", "Воспроизведение или пауза", [3, 0xcd, 0]),
+    ("Stop", "Остановить", [3, 0xb7, 0]),
+    ("Previous track", "Предыдущий трек", [3, 0xb6, 0]),
+    ("Next track", "Следующий трек", [3, 0xb5, 0]),
+    ("Volume up", "Громче", [3, 0xe9, 0]),
+    ("Volume down", "Тише", [3, 0xea, 0]),
+    ("Mute", "Выключить звук", [3, 0xe2, 0]),
+    ("Calculator", "Калькулятор", [3, 0x92, 1]),
+    ("My computer", "Мой компьютер", [3, 0x94, 1]),
+    ("Mail", "Почта", [3, 0x8a, 1]),
+    ("Num Lock", "Num Lock", [2, 0, 0x53]),
+    ("Num 0", "Num 0", [2, 0, 0x62]),
+    ("Num 1", "Num 1", [2, 0, 0x59]),
+    ("Num 2", "Num 2", [2, 0, 0x5a]),
+    ("Num 3", "Num 3", [2, 0, 0x5b]),
+    ("Num 4", "Num 4", [2, 0, 0x5c]),
+    ("Num 5", "Num 5", [2, 0, 0x5d]),
+    ("Num 6", "Num 6", [2, 0, 0x5e]),
+    ("Num 7", "Num 7", [2, 0, 0x5f]),
+    ("Num 8", "Num 8", [2, 0, 0x60]),
+    ("Num 9", "Num 9", [2, 0, 0x61]),
+    ("Num Enter", "Num Enter", [2, 0, 0x58]),
 ];
 
 /// Everything that can be assigned to a key, starting with its original function.
 pub fn choices() -> Vec<(String, Action)> {
-    let mut choices = vec![("Как на клавише".to_owned(), Action(None))];
-    let named = NAMED.map(|(name, bytes)| (name.to_owned(), Action(Some(bytes))));
+    let mut choices = vec![(
+        tr("Same as on the key", "Как на клавише").to_owned(),
+        Action(None),
+    )];
+    let named = NAMED
+        .map(|(english, russian, bytes)| (tr(english, russian).to_owned(), Action(Some(bytes))));
     choices.extend(named);
     choices.extend(KEYS.iter().filter(|key| key.code != FN).map(|key| {
         let side = match key.code {
-            0xe0..=0xe3 => "Левый ",
-            0xe4..=0xe7 => "Правый ",
+            0xe0..=0xe3 => tr("Left ", "Левый "),
+            0xe4..=0xe7 => tr("Right ", "Правый "),
             _ => "",
         };
         (
-            format!("{side}{}", key.label),
+            format!("{side}{}", key.name()),
             Action(Some(keystroke(key.code))),
         )
     }));

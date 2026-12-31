@@ -1,3 +1,4 @@
+use crate::lang::{tr, trf};
 use crate::pages::{self, Page, Submit, slider};
 use crate::store::{self, Section};
 use crate::{TITLE, clock, image, keyboard, upload_payload, usb};
@@ -36,9 +37,19 @@ impl Default for State {
     }
 }
 
-const REPLACES: &str =
-    "Содержимое слота 1 заменится. Сохранить его нельзя: клавиатура не отдаёт записанное.";
-const WAIT: &str = "Дождись завершения текущей операции.";
+fn replaces() -> &'static str {
+    tr(
+        "The contents of slot 1 will be replaced. They cannot be saved: the keyboard does not give them back.",
+        "Содержимое слота 1 заменится. Сохранить его нельзя: клавиатура не отдаёт записанное.",
+    )
+}
+
+fn wait() -> &'static str {
+    tr(
+        "Wait for the current operation to finish.",
+        "Дождись завершения текущей операции.",
+    )
+}
 
 enum Work {
     Open(String, Result<image::Document, String>),
@@ -125,8 +136,11 @@ impl Editor {
     }
 
     fn fail(&self, message: &str) {
-        let dialog = adw::AlertDialog::new(Some("Не получилось"), Some(message));
-        dialog.add_response("close", "Закрыть");
+        let dialog = adw::AlertDialog::new(
+            Some(tr("Something went wrong", "Не получилось")),
+            Some(message),
+        );
+        dialog.add_response("close", tr("Close", "Закрыть"));
         dialog.present(Some(&self.window));
     }
 
@@ -138,25 +152,33 @@ impl Editor {
         self.progress.set_visible(true);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let work = catch_unwind(AssertUnwindSafe(job))
-                .unwrap_or_else(|_| Work::Write(Err("Внутренняя ошибка программы.".into())));
+            let work = catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|_| {
+                Work::Write(Err(tr(
+                    "Internal program error.",
+                    "Внутренняя ошибка программы.",
+                )
+                .into()))
+            });
             let _ = tx.send(work);
         });
     }
 
     fn open_path(&self, path: PathBuf) {
         if self.state.borrow().busy {
-            self.notify(WAIT);
+            self.notify(wait());
             return;
         }
-        self.start("Открываю изображение…", move || {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            Work::Open(name, image::load(&path).map_err(|error| error.to_string()))
-        });
+        self.start(
+            tr("Opening the image…", "Открываю изображение…"),
+            move || {
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                Work::Open(name, image::load(&path).map_err(|error| error.to_string()))
+            },
+        );
     }
 
     fn save(&self) {
@@ -176,38 +198,51 @@ impl Editor {
             self.slots.selected() as u8 + 1
         };
         let tx = self.tx.clone();
-        self.start("Записываю на экранчик…", move || {
-            let report = |done| {
-                let _ = tx.send(Work::Progress(done));
-            };
-            Work::Write(
-                doc.payload(slot, view, speed)
-                    .and_then(|payload| upload_payload(slot, &payload, report))
-                    .map_err(|error| error.to_string()),
-            )
-        });
+        self.start(
+            tr("Writing to the screen…", "Записываю на экранчик…"),
+            move || {
+                let report = |done| {
+                    let _ = tx.send(Work::Progress(done));
+                };
+                Work::Write(
+                    doc.payload(slot, view, speed)
+                        .and_then(|payload| upload_payload(slot, &payload, report))
+                        .map_err(|error| error.to_string()),
+                )
+            },
+        );
     }
 
     fn clock(&self) {
         if self.state.borrow().busy {
             return;
         }
-        self.start("Синхронизирую часы…", || {
-            Work::Write(clock().map_err(|error| error.to_string()))
-        });
+        self.start(
+            tr("Setting the clock…", "Синхронизирую часы…"),
+            || Work::Write(clock().map_err(|error| error.to_string())),
+        );
     }
 
     fn apply(&self, section: Section) {
         if self.state.borrow().busy {
             return;
         }
-        self.start("Записываю настройки…", move || {
-            Work::Write(
-                store::apply(&section)
-                    .map(|()| "Клавиатура приняла настройки.".into())
-                    .map_err(|error| error.to_string()),
-            )
-        });
+        self.start(
+            tr("Writing the settings…", "Записываю настройки…"),
+            move || {
+                Work::Write(
+                    store::apply(&section)
+                        .map(|()| {
+                            tr(
+                                "The keyboard accepted the settings.",
+                                "Клавиатура приняла настройки.",
+                            )
+                            .into()
+                        })
+                        .map_err(|error| error.to_string()),
+                )
+            },
+        );
     }
 
     fn is_cover(&self) -> bool {
@@ -216,9 +251,9 @@ impl Editor {
 
     fn show_playing(&self, playing: bool) {
         let (icon, name) = if playing {
-            ("media-playback-pause-symbolic", "Пауза")
+            ("media-playback-pause-symbolic", tr("Pause", "Пауза"))
         } else {
-            ("media-playback-start-symbolic", "Воспроизвести")
+            ("media-playback-start-symbolic", tr("Play", "Воспроизвести"))
         };
         self.play.set_icon_name(icon);
         self.play.set_tooltip_text(Some(name));
@@ -234,7 +269,11 @@ impl Editor {
         match work {
             Work::Open(name, Ok(document)) => {
                 let gif = document.frames.len() > 1;
-                let animation = format!("Анимация для слота 1. {REPLACES}");
+                let animation = trf!(
+                    "Animation for slot 1. {}",
+                    "Анимация для слота 1. {}",
+                    replaces()
+                );
                 let first = frame_time(document.delays[0], 1.0);
                 *self.state.borrow_mut() = State {
                     document: Some(Arc::new(document)),
@@ -253,8 +292,11 @@ impl Editor {
                 self.slots.set_visible(!gif);
                 self.show_playing(true);
                 self.file.set_title(&name);
-                self.file
-                    .set_subtitle(if gif { &animation } else { "Картинка" });
+                self.file.set_subtitle(if gif {
+                    &animation
+                } else {
+                    tr("Picture", "Картинка")
+                });
                 self.screen.set_visible_child_name("edit");
                 self.render();
             }
@@ -309,7 +351,7 @@ fn choose_file(editor: &Rc<Editor>) {
         }
     }
     let chooser = gtk::FileDialog::builder()
-        .title("Изображение для экранчика")
+        .title(tr("Image for the screen", "Изображение для экранчика"))
         .default_filter(&filter)
         .build();
     let weak = Rc::downgrade(editor);
@@ -321,7 +363,10 @@ fn choose_file(editor: &Rc<Editor>) {
                 if let Some(path) = file.path() {
                     editor.open_path(path);
                 } else {
-                    editor.fail("Выбери локальный файл изображения.");
+                    editor.fail(tr(
+                        "Choose a local image file.",
+                        "Выбери локальный файл изображения.",
+                    ));
                 }
             }
         },
@@ -349,14 +394,17 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .build();
 
     let open = gtk::Button::builder()
-        .label("Открыть файл")
+        .label(tr("Open file", "Открыть файл"))
         .halign(gtk::Align::Center)
         .css_classes(["pill", "suggested-action"])
         .build();
     let empty = adw::StatusPage::builder()
         .icon_name("image-x-generic-symbolic")
-        .title("Картинка для экранчика")
-        .description("Перетащи сюда PNG, JPEG, WebP или GIF либо выбери файл.")
+        .title(tr("Picture for the screen", "Картинка для экранчика"))
+        .description(tr(
+            "Drop a PNG, JPEG, WebP or GIF here, or choose a file.",
+            "Перетащи сюда PNG, JPEG, WebP или GIF либо выбери файл.",
+        ))
         .child(&open)
         .build();
 
@@ -369,8 +417,11 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .valign(gtk::Align::Start)
         .overflow(gtk::Overflow::Hidden)
         .css_classes(["screen"])
-        .alternative_text("Предпросмотр экранчика")
-        .tooltip_text("Перетаскивай кадр, чтобы выбрать область")
+        .alternative_text(tr("Screen preview", "Предпросмотр экранчика"))
+        .tooltip_text(tr(
+            "Drag the frame to choose the area",
+            "Перетаскивай кадр, чтобы выбрать область",
+        ))
         .build();
     let editing = gtk::Box::new(gtk::Orientation::Vertical, 18);
     editing.set_hexpand(true);
@@ -380,32 +431,53 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .title_lines(1)
         .build();
     let replace = gtk::Button::builder()
-        .label("Заменить")
+        .label(tr("Replace", "Заменить"))
         .valign(gtk::Align::Center)
         .build();
     file.add_suffix(&replace);
     let fit = adw::ToggleGroup::builder()
         .valign(gtk::Align::Center)
         .build();
-    for (name, label) in [("contain", "Целиком"), ("cover", "Заполнить")] {
+    for (name, label) in [
+        ("contain", tr("Fit", "Целиком")),
+        ("cover", tr("Fill", "Заполнить")),
+    ] {
         fit.add(adw::Toggle::builder().name(name).label(label).build());
     }
-    let fit_row = adw::ActionRow::builder().title("Размер").build();
+    let fit_row = adw::ActionRow::builder()
+        .title(tr("Size", "Размер"))
+        .build();
     fit_row.add_suffix(&fit);
-    let (zoom_row, zoom) = slider("Масштаб", 1.0, 6.0, 0.05);
+    let (zoom_row, zoom) = slider(tr("Zoom", "Масштаб"), 1.0, 6.0, 0.05);
     zoom.set_digits(2);
-    let rotate = icon_button("object-rotate-right-symbolic", "Повернуть на 90°");
-    let reset = icon_button("edit-undo-symbolic", "Сбросить кадрирование");
-    let position = adw::ActionRow::builder().title("Поворот и сброс").build();
+    let rotate = icon_button(
+        "object-rotate-right-symbolic",
+        tr("Rotate by 90°", "Повернуть на 90°"),
+    );
+    let reset = icon_button(
+        "edit-undo-symbolic",
+        tr("Reset cropping", "Сбросить кадрирование"),
+    );
+    let position = adw::ActionRow::builder()
+        .title(tr("Rotate and reset", "Поворот и сброс"))
+        .build();
     position.add_suffix(&rotate);
     position.add_suffix(&reset);
     let slots = adw::ComboRow::builder()
-        .title("Куда записать")
-        .model(&gtk::StringList::new(&["Слот 1", "Слот 2", "Слот 3"]))
+        .title(tr("Write to", "Куда записать"))
+        .model(&gtk::StringList::new(&[
+            tr("Slot 1", "Слот 1"),
+            tr("Slot 2", "Слот 2"),
+            tr("Slot 3", "Слот 3"),
+        ]))
         .selected(1)
         .build();
     slots.connect_selected_notify(|slots| {
-        slots.set_subtitle(if slots.selected() == 0 { REPLACES } else { "" });
+        slots.set_subtitle(if slots.selected() == 0 {
+            replaces()
+        } else {
+            ""
+        });
     });
     let picture = adw::PreferencesGroup::new();
     picture.add(&file);
@@ -415,14 +487,19 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     picture.add(&slots);
     editing.append(&picture);
 
-    let animation = adw::PreferencesGroup::builder().title("Анимация").build();
-    let (speed_row, speed) = slider("Скорость", 0.5, 2.0, 0.1);
+    let animation = adw::PreferencesGroup::builder()
+        .title(tr("Animation", "Анимация"))
+        .build();
+    let (speed_row, speed) = slider(tr("Speed", "Скорость"), 0.5, 2.0, 0.1);
     speed.set_value(1.0);
-    let previous = icon_button("go-previous-symbolic", "Предыдущий кадр");
-    let play = icon_button("media-playback-pause-symbolic", "Пауза");
-    let next = icon_button("go-next-symbolic", "Следующий кадр");
+    let previous = icon_button(
+        "go-previous-symbolic",
+        tr("Previous frame", "Предыдущий кадр"),
+    );
+    let play = icon_button("media-playback-pause-symbolic", tr("Pause", "Пауза"));
+    let next = icon_button("go-next-symbolic", tr("Next frame", "Следующий кадр"));
     let frame = gtk::Label::builder().css_classes(["numeric"]).build();
-    let playback = adw::ActionRow::builder().title("Кадр").build();
+    let playback = adw::ActionRow::builder().title(tr("Frame", "Кадр")).build();
     playback.add_suffix(&frame);
     for button in [&previous, &play, &next] {
         playback.add_suffix(button);
@@ -431,7 +508,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     animation.add(&playback);
     editing.append(&animation);
     let save = gtk::Button::builder()
-        .label("Записать на экранчик")
+        .label(tr("Write to the screen", "Записать на экранчик"))
         .halign(gtk::Align::Center)
         .css_classes(["pill", "suggested-action"])
         .build();
@@ -471,7 +548,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     let loaded = store::load();
     let load_error = loaded.as_ref().err().map(ToString::to_string);
     let saved = loaded.unwrap_or_default();
-    let clock = gtk::Button::with_label("Синхронизировать");
+    let clock = gtk::Button::with_label(tr("Set", "Синхронизировать"));
     let lighting = pages::lighting(saved.light, saved.colors, submit.clone());
     let keymap = pages::keymap(saved.actions, submit.clone());
     let settings = pages::settings(saved.settings, &clock, submit);
@@ -480,14 +557,29 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     stack.add_titled_with_icon(
         &screen,
         Some("screen"),
-        "Экранчик",
+        tr("Screen", "Экранчик"),
         "image-x-generic-symbolic",
     );
     let mut writers = vec![clock.clone()];
     for (Page { widget, apply }, name, title, icon) in [
-        (lighting, "lighting", "Подсветка", "weather-clear-symbolic"),
-        (keymap, "keys", "Клавиши", "input-keyboard-symbolic"),
-        (settings, "settings", "Настройки", "emblem-system-symbolic"),
+        (
+            lighting,
+            "lighting",
+            tr("Lighting", "Подсветка"),
+            "weather-clear-symbolic",
+        ),
+        (
+            keymap,
+            "keys",
+            tr("Keys", "Клавиши"),
+            "input-keyboard-symbolic",
+        ),
+        (
+            settings,
+            "settings",
+            tr("Settings", "Настройки"),
+            "emblem-system-symbolic",
+        ),
     ] {
         stack.add_titled_with_icon(&widget, Some(name), title, icon);
         writers.push(apply);
@@ -711,7 +803,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     let owner = editor.clone();
     window.connect_close_request(move |_| {
         if owner.state.borrow().busy {
-            owner.notify(WAIT);
+            owner.notify(wait());
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -754,6 +846,10 @@ pub fn run(initial: Option<PathBuf>) -> Result<(), String> {
     if status == glib::ExitCode::SUCCESS {
         Ok(())
     } else {
-        Err("Не удалось открыть редактор GTK.".into())
+        Err(tr(
+            "Could not open the GTK window.",
+            "Не удалось открыть редактор GTK.",
+        )
+        .into())
     }
 }

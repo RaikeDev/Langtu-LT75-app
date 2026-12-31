@@ -1,6 +1,7 @@
 use crate::keyboard::{self, Palette};
 use crate::keys::{self, Action, FN, KEYS};
-use crate::store::{Actions, Colors, Section};
+use crate::lang::{tr, trf};
+use crate::store::{self, Actions, Colors, Section};
 use crate::usb::{self, EFFECTS, Light, Motion, PER_KEY, Settings};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -36,7 +37,7 @@ fn button(label: &str) -> gtk::Button {
 
 fn page(groups: &[&adw::PreferencesGroup]) -> Page {
     let apply = gtk::Button::builder()
-        .label("Записать в клавиатуру")
+        .label(tr("Write to the keyboard", "Записать в клавиатуру"))
         .halign(gtk::Align::Center)
         .css_classes(["pill", "suggested-action"])
         .build();
@@ -85,21 +86,25 @@ fn rgb(button: &gtk::ColorDialogButton) -> [u8; 3] {
 }
 
 pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
-    let names = EFFECTS.each_ref().map(|effect| effect.name);
+    let names = EFFECTS
+        .each_ref()
+        .map(|effect| tr(effect.english, effect.russian));
     let effect = adw::ComboRow::builder()
-        .title("Эффект")
+        .title(tr("Effect", "Эффект"))
         .model(&gtk::StringList::new(&names))
         .build();
     let rainbow = adw::SwitchRow::builder()
-        .title("Разноцветный")
+        .title(tr("Rainbow", "Разноцветный"))
         .active(light.rainbow)
         .build();
-    let (color_row, color) = color_row("Цвет", light.color);
-    let (brightness_row, brightness) = slider("Яркость", 1.0, 5.0, 1.0);
-    let (speed_row, speed) = slider("Скорость", 1.0, 5.0, 1.0);
+    let (color_row, color) = color_row(tr("Colour", "Цвет"), light.color);
+    let (brightness_row, brightness) = slider(tr("Brightness", "Яркость"), 1.0, 5.0, 1.0);
+    let (speed_row, speed) = slider(tr("Speed", "Скорость"), 1.0, 5.0, 1.0);
     brightness.set_value(light.brightness.into());
     speed.set_value(light.speed.into());
-    let direction = adw::ComboRow::builder().title("Направление").build();
+    let direction = adw::ComboRow::builder()
+        .title(tr("Direction", "Направление"))
+        .build();
     let group = adw::PreferencesGroup::new();
     group.add(&effect);
     group.add(&rainbow);
@@ -110,19 +115,24 @@ pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
 
     let keys = KEYS
         .each_ref()
-        .map(|key| gtk::Button::with_label(key.label));
+        .map(|key| gtk::Button::with_label(key.name()));
     let palette = Rc::new(Palette::new(&keys));
     palette.show(&colors);
     let colors = Rc::new(RefCell::new(colors));
-    let (brush_row, brush) = self::color_row("Цвет кисти", [255, 128, 0]);
-    let fill = button("Закрасить");
-    let clear = button("Погасить");
-    let all = adw::ActionRow::builder().title("Все клавиши").build();
+    let (brush_row, brush) = self::color_row(tr("Brush colour", "Цвет кисти"), [255, 128, 0]);
+    let fill = button(tr("Paint", "Закрасить"));
+    let clear = button(tr("Turn off", "Погасить"));
+    let all = adw::ActionRow::builder()
+        .title(tr("All keys", "Все клавиши"))
+        .build();
     all.add_suffix(&fill);
     all.add_suffix(&clear);
     let painting = adw::PreferencesGroup::builder()
-        .title("Цвет клавиш")
-        .description("Выбери цвет кисти и нажимай на клавиши. Повторное нажатие гасит клавишу.")
+        .title(tr("Key colours", "Цвет клавиш"))
+        .description(tr(
+            "Choose a brush colour and click the keys. A second click turns the key off.",
+            "Выбери цвет кисти и нажимай на клавиши. Повторное нажатие гасит клавишу.",
+        ))
         .build();
     painting.add(&brush_row);
     painting.add(&all);
@@ -192,8 +202,8 @@ pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
             brightness_row.set_visible(lit);
             speed_row.set_visible(selected.motion != Motion::Still);
             let names: Option<&[&str]> = match selected.motion {
-                Motion::Horizontal => Some(&["Вправо", "Влево"]),
-                Motion::Vertical => Some(&["Вверх", "Вниз"]),
+                Motion::Horizontal => Some(&[tr("Right", "Вправо"), tr("Left", "Влево")]),
+                Motion::Vertical => Some(&[tr("Up", "Вверх"), tr("Down", "Вниз")]),
                 _ => None,
             };
             direction.set_visible(names.is_some());
@@ -248,30 +258,35 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
 
     let buttons = KEYS
         .each_ref()
-        .map(|key| gtk::ToggleButton::with_label(key.label));
+        .map(|key| gtk::ToggleButton::with_label(key.name()));
     for (key, button) in KEYS.iter().zip(&buttons) {
         if key.code == FN {
             button.set_sensitive(false);
-            button.set_tooltip_text(Some("Клавишу Fn переназначить нельзя"));
+            button.set_tooltip_text(Some(tr(
+                "The Fn key cannot be remapped",
+                "Клавишу Fn переназначить нельзя",
+            )));
         }
     }
     for button in &buttons[1..] {
         button.set_group(Some(&buttons[0]));
     }
     let map = adw::PreferencesGroup::builder()
-        .title("Основной слой")
-        .description(
+        .title(tr("Main layer", "Основной слой"))
+        .description(tr(
+            "Writing replaces the assignments of all keys, including those made in another \
+                 program. Fn combinations stay the same.",
             "Запись заменяет назначения всех клавиш, в том числе сделанные в другой программе. \
-             Сочетания с Fn не меняются.",
-        )
+                 Сочетания с Fn не меняются.",
+        ))
         .build();
-    let reset = button("Вернуть исходные");
+    let reset = button(tr("Restore defaults", "Вернуть исходные"));
     map.set_header_suffix(Some(&reset));
     map.add(&keyboard::layout(&buttons));
 
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     let action = adw::ComboRow::builder()
-        .title("Действие")
+        .title(tr("Action", "Действие"))
         .model(&gtk::StringList::new(&names))
         .expression(gtk::PropertyExpression::new(
             gtk::StringObject::static_type(),
@@ -289,7 +304,9 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
     for toggle in &toggles {
         linked.append(toggle);
     }
-    let modifiers = adw::ActionRow::builder().title("Вместе с").build();
+    let modifiers = adw::ActionRow::builder()
+        .title(tr("Together with", "Вместе с"))
+        .build();
     modifiers.add_suffix(&linked);
     let assignment = adw::PreferencesGroup::new();
     assignment.add(&action);
@@ -328,9 +345,10 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
             let (plain, mask) = actions[selected.get()].split();
             let position = choices.iter().position(|choice| *choice == plain);
             filling.set(true);
-            assignment.set_title(&glib::markup_escape_text(&format!(
+            assignment.set_title(&glib::markup_escape_text(&trf!(
+                "Key {}",
                 "Клавиша {}",
-                KEYS[selected.get()].label
+                KEYS[selected.get()].name()
             )));
             action.set_selected(position.unwrap_or(0) as u32);
             for (toggle, (_, bit)) in toggles.iter().zip(MODIFIERS) {
@@ -416,31 +434,70 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
 }
 
 pub fn settings(settings: Settings, clock: &gtk::Button, submit: Submit) -> Page {
-    let time = adw::PreferencesGroup::builder().title("Экранчик").build();
+    let time = adw::PreferencesGroup::builder()
+        .title(tr("Screen", "Экранчик"))
+        .build();
     let clock_row = adw::ActionRow::builder()
-        .title("Часы")
-        .subtitle("Передать системное время в 24-часовом формате")
+        .title(tr("Clock", "Часы"))
+        .subtitle(tr(
+            "Send the system time in 24-hour format",
+            "Передать системное время в 24-часовом формате",
+        ))
         .activatable_widget(clock)
         .build();
     clock.set_valign(gtk::Align::Center);
     clock_row.add_suffix(clock);
     time.add(&clock_row);
 
-    let sleep = adw::ComboRow::builder()
-        .title("Засыпать без нажатий")
+    const LANGUAGES: [&str; 3] = ["", "en", "ru"];
+    let current = store::language().unwrap_or_default();
+    let language = adw::ComboRow::builder()
+        .title(tr("Language", "Язык"))
+        .subtitle(tr(
+            "Changes after the program is restarted",
+            "Сменится после перезапуска программы",
+        ))
         .model(&gtk::StringList::new(&[
-            "Никогда",
-            "Через 5 минут",
-            "Через 15 минут",
-            "Через 30 минут",
+            tr("As in the system", "Как в системе"),
+            "English",
+            "Русский",
+        ]))
+        .selected(
+            LANGUAGES
+                .iter()
+                .position(|&code| code == current)
+                .unwrap_or(0) as u32,
+        )
+        .build();
+    language.connect_selected_notify(|language| {
+        if let Err(error) = store::set_language(LANGUAGES[language.selected() as usize]) {
+            language.set_subtitle(&glib::markup_escape_text(&error.to_string()));
+        }
+    });
+    let program = adw::PreferencesGroup::builder()
+        .title(tr("Program", "Программа"))
+        .build();
+    program.add(&language);
+
+    let sleep = adw::ComboRow::builder()
+        .title(tr("Sleep when idle", "Засыпать без нажатий"))
+        .model(&gtk::StringList::new(&[
+            tr("Never", "Никогда"),
+            tr("After 5 minutes", "Через 5 минут"),
+            tr("After 15 minutes", "Через 15 минут"),
+            tr("After 30 minutes", "Через 30 минут"),
         ]))
         .selected(settings.sleep.into())
         .build();
-    let (response_row, response) = slider("Задержка нажатия", 1.0, 5.0, 1.0);
-    response_row.set_subtitle("1 быстрее всего. Если клавиши срабатывают дважды, увеличь значение");
+    let (response_row, response) =
+        slider(tr("Key response delay", "Задержка нажатия"), 1.0, 5.0, 1.0);
+    response_row.set_subtitle(tr(
+        "1 is the fastest. Raise it if keys register twice",
+        "1 быстрее всего. Если клавиши срабатывают дважды, увеличь значение",
+    ));
     response.set_value(settings.response.into());
     let work = adw::PreferencesGroup::builder()
-        .title("Работа клавиатуры")
+        .title(tr("Keyboard behaviour", "Работа клавиатуры"))
         .build();
     work.add(&sleep);
     work.add(&response_row);
@@ -451,18 +508,21 @@ pub fn settings(settings: Settings, clock: &gtk::Button, submit: Submit) -> Page
             .active(active)
             .build()
     };
-    let win = switch("Клавиша Win", settings.block_win);
+    let win = switch(tr("Win key", "Клавиша Win"), settings.block_win);
     let alt_tab = switch("Alt + Tab", settings.block_alt_tab);
     let alt_f4 = switch("Alt + F4", settings.block_alt_f4);
     let block = adw::PreferencesGroup::builder()
-        .title("Блокировка")
-        .description("Клавиатура перестаёт отправлять отмеченные клавиши и сочетания.")
+        .title(tr("Blocking", "Блокировка"))
+        .description(tr(
+            "The keyboard stops sending the selected keys and combinations.",
+            "Клавиатура перестаёт отправлять отмеченные клавиши и сочетания.",
+        ))
         .build();
     block.add(&win);
     block.add(&alt_tab);
     block.add(&alt_f4);
 
-    let page = page(&[&time, &work, &block]);
+    let page = page(&[&time, &program, &work, &block]);
     page.apply.connect_clicked(move |_| {
         submit(Section::Settings(usb::Settings {
             sleep: sleep.selected() as u8,

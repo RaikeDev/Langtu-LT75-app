@@ -1,6 +1,7 @@
 //! Keyboard access through hidraw.
 
-use crate::usb::{NOT_CONNECTED, REPORT_SIZE, Report, SEVERAL, failure};
+use crate::lang::tr;
+use crate::usb::{REPORT_SIZE, Report, failure, not_connected, several};
 use libc::{Ioctl, c_int};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -33,7 +34,10 @@ fn node(device: &Path, interface: u8) -> io::Result<PathBuf> {
         "{}:1.{interface}",
         device.file_name().unwrap().to_string_lossy()
     ));
-    let missing = "Служебный HID-интерфейс экранчика отсутствует.";
+    let missing = tr(
+        "The service HID interface of the screen is missing.",
+        "Служебный HID-интерфейс экранчика отсутствует.",
+    );
     for child in fs::read_dir(interface).map_err(|_| failure(missing))? {
         let child = child?;
         if let Ok(devices) = fs::read_dir(child.path().join("hidraw")) {
@@ -61,12 +65,12 @@ pub fn device() -> io::Result<PathBuf> {
             && attr(&path, "idProduct", "8009")
         {
             if found.is_some() {
-                return Err(failure(SEVERAL));
+                return Err(several());
             }
             found = Some(path);
         }
     }
-    found.ok_or_else(|| failure(NOT_CONNECTED))
+    found.ok_or_else(not_connected)
 }
 
 pub fn open(device: &Path, interface: u8) -> io::Result<Hid> {
@@ -77,7 +81,7 @@ pub fn open(device: &Path, interface: u8) -> io::Result<Hid> {
         .open(node(device, interface)?)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::PermissionDenied {
-                failure("USB-доступ к LT75 Pro недоступен. Проверь проводное подключение и активный локальный сеанс.")
+                failure(tr("No USB access to the LT75 Pro. Check the cable and that your local session is active.", "USB-доступ к LT75 Pro недоступен. Проверь проводное подключение и активный локальный сеанс."))
             } else {
                 error
             }
@@ -89,9 +93,10 @@ pub fn open(device: &Path, interface: u8) -> io::Result<Hid> {
         || u16::from_ne_bytes([info[4], info[5]]) != 0x0c45
         || u16::from_ne_bytes([info[6], info[7]]) != 0x8009
     {
-        return Err(failure(
+        return Err(failure(tr(
+            "The USB device has changed. Start the operation again.",
             "USB-устройство сменилось. Запусти операцию заново.",
-        ));
+        )));
     }
     Ok(Hid(file))
 }
@@ -112,7 +117,10 @@ impl Hid {
         if n == REPORT_SIZE || n == REPORT_SIZE + 1 {
             Ok(())
         } else {
-            Err(failure("Неполный управляющий отчёт USB."))
+            Err(failure(tr(
+                "Incomplete USB control report.",
+                "Неполный управляющий отчёт USB.",
+            )))
         }
     }
 
@@ -124,7 +132,10 @@ impl Hid {
         let written = self.0.write(packet)?;
         // The kernel may leave out the zero report ID.
         if written != packet.len() - 1 && written != packet.len() {
-            return Err(failure("Неполный блок изображения по USB."));
+            return Err(failure(tr(
+                "Incomplete image block over USB.",
+                "Неполный блок изображения по USB.",
+            )));
         }
         Ok(())
     }
@@ -140,11 +151,17 @@ impl Hid {
             return Ok(None);
         }
         if watch.revents & libc::POLLIN == 0 {
-            return Err(failure("Связь с клавиатурой прервана."));
+            return Err(failure(tr(
+                "The connection to the keyboard was lost.",
+                "Связь с клавиатурой прервана.",
+            )));
         }
         let mut report = [0; REPORT_SIZE];
         if self.0.read(&mut report)? == 0 {
-            return Err(failure("Связь с клавиатурой прервана."));
+            return Err(failure(tr(
+                "The connection to the keyboard was lost.",
+                "Связь с клавиатурой прервана.",
+            )));
         }
         Ok(Some(report))
     }
