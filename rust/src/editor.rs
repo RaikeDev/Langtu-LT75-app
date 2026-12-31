@@ -299,8 +299,14 @@ fn click(button: &gtk::Button, editor: &Rc<Editor>, handler: impl Fn(&Rc<Editor>
 fn choose_file(editor: &Rc<Editor>) {
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("PNG, JPEG, WebP, GIF"));
-    for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
-        filter.add_mime_type(mime);
+    if cfg!(windows) {
+        for suffix in ["png", "jpg", "jpeg", "webp", "gif"] {
+            filter.add_suffix(suffix);
+        }
+    } else {
+        for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+            filter.add_mime_type(mime);
+        }
     }
     let chooser = gtk::FileDialog::builder()
         .title("Изображение для экранчика")
@@ -692,7 +698,10 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         let Some(editor) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        editor.check_connection();
+        // On Windows the check itself talks to the keyboard and must not disturb a write.
+        if !editor.state.borrow().busy {
+            editor.check_connection();
+        }
         glib::ControlFlow::Continue
     });
     window.present();

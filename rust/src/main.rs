@@ -1,4 +1,10 @@
+// The window needs no console on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod editor;
+#[cfg_attr(windows, path = "hid_windows.rs")]
+#[cfg_attr(not(windows), path = "hid_linux.rs")]
+mod hid;
 mod image;
 mod keyboard;
 mod keys;
@@ -55,6 +61,7 @@ fn run() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    #[cfg(unix)]
     if unsafe { libc::geteuid() } == 0 {
         return Err("Запусти интерфейс от обычного пользователя.".into());
     }
@@ -105,7 +112,18 @@ fn run() -> Result<()> {
     }
 }
 
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(process: u32) -> i32;
+}
+
 fn main() {
+    // Commands typed in a terminal still print there. The call fails harmlessly without one.
+    #[cfg(windows)]
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
     if let Err(error) = run() {
         eprintln!("LANGTU: {error}");
         std::process::exit(1);

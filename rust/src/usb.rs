@@ -1,108 +1,23 @@
+pub use crate::hid::device;
+use crate::hid::{Hid, open};
 use crate::image::CHUNK;
 use crate::keys::{Action, KEYS};
-use libc::{Ioctl, c_int};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use gtk::glib;
+use std::io;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const REPORT_SIZE: usize = 64;
-type Report = [u8; REPORT_SIZE];
-// HIDIOCSFEATURE and HIDIOCGFEATURE for a 64-byte report plus its ID, and HIDIOCGRAWINFO.
-const SET_FEATURE: Ioctl = libc::_IOWR::<[u8; REPORT_SIZE + 1]>(b'H' as u32, 6);
-const GET_FEATURE: Ioctl = libc::_IOWR::<[u8; REPORT_SIZE + 1]>(b'H' as u32, 7);
-const RAW_INFO: Ioctl = libc::_IOR::<[u8; 8]>(b'H' as u32, 3);
+pub const REPORT_SIZE: usize = 64;
+pub type Report = [u8; REPORT_SIZE];
 const ACK_TIMEOUT: Duration = Duration::from_secs(2);
 const REPORT_PAUSE: Duration = Duration::from_millis(35);
 const TRAILER: [u8; 2] = [0xaa, 0x55];
 const SETTINGS: u8 = 0x17;
+pub const NOT_CONNECTED: &str = "Подключи LT75 Pro кабелем USB‑C и выбери проводной режим.";
+pub const SEVERAL: &str = "Подключена более чем одна LT75 Pro.";
 
-fn check_rc(result: c_int) -> io::Result<usize> {
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(result as usize)
-    }
-}
-
-fn failure(message: impl Into<String>) -> io::Error {
+pub fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
-}
-
-fn attr(path: &Path, name: &str, value: &str) -> bool {
-    fs::read_to_string(path.join(name)).is_ok_and(|s| s.trim() == value)
-}
-
-fn node(device: &Path, interface: u8) -> io::Result<PathBuf> {
-    let interface = device.join(format!(
-        "{}:1.{interface}",
-        device.file_name().unwrap().to_string_lossy()
-    ));
-    let missing = "Служебный HID-интерфейс экранчика отсутствует.";
-    for child in fs::read_dir(interface).map_err(|_| failure(missing))? {
-        let child = child?;
-        if let Ok(devices) = fs::read_dir(child.path().join("hidraw")) {
-            for raw in devices {
-                let name = raw?.file_name();
-                if name
-                    .to_string_lossy()
-                    .strip_prefix("hidraw")
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|x| x.is_ascii_digit()))
-                {
-                    return Ok(Path::new("/dev").join(name));
-                }
-            }
-        }
-    }
-    Err(failure(missing))
-}
-
-pub fn device() -> io::Result<PathBuf> {
-    let mut found = None;
-    for entry in fs::read_dir("/sys/bus/usb/devices")? {
-        let path = entry?.path();
-        if attr(&path, "product", "LT75PR0-USB")
-            && attr(&path, "idVendor", "0c45")
-            && attr(&path, "idProduct", "8009")
-        {
-            if found.is_some() {
-                return Err(failure("Подключена более чем одна LT75 Pro."));
-            }
-            found = Some(path);
-        }
-    }
-    found.ok_or_else(|| failure("Подключи LT75 Pro кабелем USB‑C и выбери проводной режим."))
-}
-
-fn open(device: &Path, interface: u8) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(node(device, interface)?)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::PermissionDenied {
-                failure("USB-доступ к LT75 Pro недоступен. Проверь проводное подключение и активный локальный сеанс.")
-            } else {
-                error
-            }
-        })?;
-    let mut info = [0u8; 8];
-    // struct hidraw_devinfo layout is u32 bus, u16 vendor, u16 product.
-    check_rc(unsafe { libc::ioctl(file.as_raw_fd(), RAW_INFO, info.as_mut_ptr()) })?;
-    if u32::from_ne_bytes(info[..4].try_into().unwrap()) != 3
-        || u16::from_ne_bytes([info[4], info[5]]) != 0x0c45
-        || u16::from_ne_bytes([info[6], info[7]]) != 0x8009
-    {
-        return Err(failure(
-            "USB-устройство сменилось. Запусти операцию заново.",
-        ));
-    }
-    Ok(file)
 }
 
 pub fn check_access() -> io::Result<()> {
@@ -112,18 +27,13 @@ pub fn check_access() -> io::Result<()> {
     Ok(())
 }
 
-fn send(control: &File, report: &Report) -> io::Result<()> {
+fn send(control: &Hid, report: &Report) -> io::Result<()> {
     let mut bytes = [0; REPORT_SIZE + 1];
     bytes[1..].copy_from_slice(report);
-    let n = check_rc(unsafe { libc::ioctl(control.as_raw_fd(), SET_FEATURE, bytes.as_mut_ptr()) })?;
-    if n == REPORT_SIZE || n == REPORT_SIZE + 1 {
-        Ok(())
-    } else {
-        Err(failure("Неполный управляющий отчёт USB."))
-    }
+    control.send_feature(&mut bytes)
 }
 
-fn command(control: &File, opcode: u8, slot: u8, argument: u16) -> io::Result<()> {
+fn command(control: &Hid, opcode: u8, slot: u8, argument: u16) -> io::Result<()> {
     let mut report = [0; REPORT_SIZE];
     report[..3].copy_from_slice(&[4, opcode, slot]);
     report[8..10].copy_from_slice(&argument.to_le_bytes());
@@ -132,8 +42,7 @@ fn command(control: &File, opcode: u8, slot: u8, argument: u16) -> io::Result<()
     while Instant::now() < deadline {
         sleep(Duration::from_millis(5));
         let mut reply = [0; REPORT_SIZE + 1];
-        let n =
-            check_rc(unsafe { libc::ioctl(control.as_raw_fd(), GET_FEATURE, reply.as_mut_ptr()) })?;
+        let n = control.get_feature(&mut reply)?;
         if is_command_ack(&reply[..n.min(reply.len())], opcode) {
             return Ok(());
         }
@@ -143,16 +52,12 @@ fn command(control: &File, opcode: u8, slot: u8, argument: u16) -> io::Result<()
     )))
 }
 
-fn operation(control: &File, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    check_rc(unsafe { libc::flock(control.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }).map_err(
-        |error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                failure("Клавиатура занята другой программой. Закрой её и повтори.")
-            } else {
-                error
-            }
-        },
-    )?;
+fn operation(control: &Hid, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    if !control.lock()? {
+        return Err(failure(
+            "Клавиатура занята другой программой. Закрой её и повтори.",
+        ));
+    }
     let result = command(control, 0x18, 0, 0).and_then(|()| action());
     let finish = command(control, 0x02, 0, 0);
     result.and(finish)
@@ -162,18 +67,17 @@ pub fn clock() -> io::Result<()> {
     let control = open(&device()?, 3)?;
     operation(&control, || {
         command(&control, 0x28, 0, 1)?;
-        let clock = Command::new("/usr/bin/date")
-            .env("LC_ALL", "C")
-            .arg("+%y %m %d %H %M %S")
-            .output()?;
-        let values: Vec<u8> = String::from_utf8_lossy(&clock.stdout)
-            .split_ascii_whitespace()
-            .map(str::parse)
-            .collect::<Result<_, _>>()
+        let now = glib::DateTime::now_local()
             .map_err(|_| failure("Не удалось прочитать системное время."))?;
-        if !clock.status.success() || values.len() != 6 {
-            return Err(failure("Не удалось прочитать системное время."));
-        }
+        let values = [
+            now.year() % 100,
+            now.month(),
+            now.day_of_month(),
+            now.hour(),
+            now.minute(),
+            now.second(),
+        ]
+        .map(|value| value as u8);
         let mut report = [0; REPORT_SIZE];
         report[..3].copy_from_slice(&[0, 1, 0x5a]);
         report[3..9].copy_from_slice(&values);
@@ -407,18 +311,15 @@ pub fn upload(slot: u8, payload: &[u8], progress: impl Fn(f64)) -> io::Result<()
     let mut packet = [0; CHUNK + 1];
     operation(&control, || {
         command(&control, 0x72, slot, (payload.len() / CHUNK) as u16)?;
-        while next_report(&mut display, Duration::ZERO)?.is_some() {}
+        while display.next_report(Duration::ZERO)?.is_some() {}
         let parts = payload.as_chunks::<CHUNK>().0;
         for (index, part) in parts.iter().enumerate() {
             packet[1..].copy_from_slice(part);
-            let written = display.write(&packet)?;
-            if written != CHUNK && written != CHUNK + 1 {
-                return Err(failure("Неполный блок изображения по USB."));
-            }
+            display.write(&packet)?;
             let deadline = Instant::now() + ACK_TIMEOUT;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
-                match next_report(&mut display, left)? {
+                match display.next_report(left)? {
                     Some(reply) if is_chunk_ack(&reply) => break,
                     Some(_) => {}
                     None => {
@@ -436,26 +337,6 @@ pub fn upload(slot: u8, payload: &[u8], progress: impl Fn(f64)) -> io::Result<()
     })
 }
 
-fn next_report(display: &mut File, timeout: Duration) -> io::Result<Option<Report>> {
-    let mut watch = libc::pollfd {
-        fd: display.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let ready = check_rc(unsafe { libc::poll(&mut watch, 1, timeout.as_millis() as c_int) })?;
-    if ready == 0 {
-        return Ok(None);
-    }
-    if watch.revents & libc::POLLIN == 0 {
-        return Err(failure("Связь с клавиатурой прервана."));
-    }
-    let mut report = [0; REPORT_SIZE];
-    if display.read(&mut report)? == 0 {
-        return Err(failure("Связь с клавиатурой прервана."));
-    }
-    Ok(Some(report))
-}
-
 fn is_chunk_ack(report: &Report) -> bool {
     report.starts_with(&[1, 0x5a, 2])
 }
@@ -469,15 +350,6 @@ fn is_command_ack(reply: &[u8], opcode: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ioctl_numbers_match_hidraw() {
-        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
-            assert_eq!(SET_FEATURE as u32, 0xC0414806);
-            assert_eq!(GET_FEATURE as u32, 0xC0414807);
-            assert_eq!(RAW_INFO as u32, 0x80084803);
-        }
-    }
 
     #[test]
     fn only_successful_replies_confirm_a_command() {
