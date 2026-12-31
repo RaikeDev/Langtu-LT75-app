@@ -1,0 +1,8 @@
+[Unit]
+Description=LANGTU LT75 Pro (Wine)
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/pkexec --disable-internal-agent /usr/bin/bash /usr/local/libexec/langtu-lt75-wine.sh ${WAYLAND_DISPLAY}
+SuccessExitStatus=126
+ExecStopPost=-/usr/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec notify-send "LANGTU LT75 Pro" "Программа завершилась с ошибкой. Подробности: journalctl --user -u langtu-vendor-wine"'

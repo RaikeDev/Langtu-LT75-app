@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LANGTU LT75 Pro
+Comment=Экранчик, подсветка и клавиши LT75 Pro
+Exec=/usr/local/bin/langtu-screen
+Icon=input-keyboard
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=LANGTU;LT75;TFT;GIF;RGB;keyboard;

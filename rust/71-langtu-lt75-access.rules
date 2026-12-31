@@ -1,0 +1,2 @@
+ACTION!="remove", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{bInterfaceNumber}=="02|03", ENV{.LANGTU_LT75_AUX}="1"
+ENV{.LANGTU_LT75_AUX}=="1", ATTRS{idVendor}=="0c45", ATTRS{idProduct}=="8009", ATTRS{product}=="LT75PR0-USB", TAG+="uaccess"

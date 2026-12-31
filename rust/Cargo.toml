@@ -1,0 +1,14 @@
+[package]
+name = "langtu-screen"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[profile.release]
+strip = true
+
+[dependencies]
+adw = { version = "0.8", package = "libadwaita", features = ["v1_7"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_16"] }
+libc = "0.2"
