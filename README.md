@@ -1,26 +1,20 @@
-# LANGTU LT75 Pro для Linux
+# LANGTU LT75 Pro для Linux и Windows
 
 Программа `langtu-screen` загружает картинки и анимации на экранчик клавиатуры, синхронизирует часы, управляет подсветкой, переназначает клавиши и меняет настройки клавиатуры. Работает только по кабелю USB.
 
-## Что нужно
-
-- Для сборки: Rust 1.88 или новее, GTK 4.16 и libadwaita 1.7 или новее с файлами для разработки, `pkg-config`.
-- Для работы: GTK 4.16, libadwaita 1.7 или новее.
-- Локальный графический сеанс с systemd-logind: он выдаёт доступ к клавиатуре. По SSH доступа не будет.
-
 ## Установка
 
-Команды выполняются из папки проекта.
+Готовые файлы лежат в разделе [Releases](https://github.com/RaikeDev/Langtu-LT75-app/releases).
 
-```bash
-cargo build --release --locked --manifest-path rust/Cargo.toml
-sudo install -Dm755 rust/target/release/langtu-screen /usr/local/bin/langtu-screen
-sudo install -Dm644 rust/71-langtu-lt75-access.rules /etc/udev/rules.d/71-langtu-lt75-access.rules
-install -Dm644 rust/local.langtu.Display.desktop ~/.local/share/applications/local.langtu.Display.desktop
-sudo udevadm control --reload
-```
+| Система | Файл | Что сделать |
+| --- | --- | --- |
+| Windows 10 и 11 | `langtu-screen-…-windows-x86_64.zip` | распаковать всю папку и запустить `langtu-screen.exe` |
+| Debian 13, Ubuntu 25.04 и новее | `langtu-screen-…-linux-x86_64.deb` | `sudo apt install ./langtu-screen-…-linux-x86_64.deb` |
+| Другой Linux | `langtu-screen-…-linux-x86_64.tar.gz` | распаковать и выполнить `sudo ./install.sh` |
 
-После этого переподключи кабель и проверь доступ: `langtu-screen status`.
+На Linux нужны GTK 4.16, libadwaita 1.7, glibc 2.41 или новее и локальный графический сеанс с systemd-logind: он выдаёт доступ к клавиатуре. По SSH доступа не будет. После установки переподключи кабель и проверь доступ: `langtu-screen status`.
+
+Файл для Windows не подписан, поэтому SmartScreen может показать предупреждение. Перед записью закрой фирменную программу: на Windows `langtu-screen` не видит, что клавиатура занята ею.
 
 ## Использование
 
@@ -31,7 +25,7 @@ sudo udevadm control --reload
 - **Клавиши**: замена клавиши на другую клавишу или сочетание, кнопку мыши, управление музыкой и громкостью либо её отключение. Запись заменяет весь основной слой, сочетания с Fn не меняются.
 - **Настройки**: часы, время до сна, задержка нажатия, блокировка Win, Alt + Tab и Alt + F4.
 
-Прочитать настройки из клавиатуры программа не умеет, поэтому показывает последние записанные ею. Они хранятся в `~/.config/langtu-screen/keyboard.ini`. Макросы, слой Fn и подсветка под музыку не поддерживаются.
+Прочитать настройки из клавиатуры программа не умеет, поэтому показывает последние записанные ею. Они хранятся в `~/.config/langtu-screen/keyboard.ini`, на Windows в `%LOCALAPPDATA%\langtu-screen\keyboard.ini`. Макросы, слой Fn и подсветка под музыку не поддерживаются.
 
 Остальные команды:
 
@@ -46,7 +40,24 @@ sudo udevadm control --reload
 
 Поддерживаются PNG, JPEG, WebP и GIF размером до 32 МБ. Анимация (GIF или WebP, до 108 кадров) записывается в слот 1, картинка в любой из трёх слотов на выбор, командой `upload` в слот 2. Прежнее содержимое слота заменяется, прочитать его из клавиатуры нельзя. Кадр показывается не дольше 510 мс.
 
-## Клавиши F1-F12
+## Сборка
+
+Нужны Rust 1.89 или новее, GTK 4.16 и libadwaita 1.7 или новее с файлами для разработки, `pkg-config`. Готовые файлы появляются в папке `dist`.
+
+```bash
+bash packaging/linux.sh
+```
+
+На Windows сборка идёт в окне MSYS2 UCRT64:
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,rust,gtk4,libadwaita,librsvg,pkgconf}
+bash packaging/windows.sh
+```
+
+На GitHub эти же файлы собираются автоматически. Метка вида `v0.4.0` создаёт черновик выпуска.
+
+## Клавиши F1-F12 на Linux
 
 Клавиатура представляется устройством Apple, поэтому по умолчанию верхний ряд может работать как мультимедийный. Скрипт переключает его на F1-F12 и пересобирает загрузочный образ. Прежние значения сохраняются в `/var/backups/langtu-lt75`.
 
