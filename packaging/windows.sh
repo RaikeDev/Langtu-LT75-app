@@ -23,6 +23,7 @@ find "$out" -name '*.exe' -o -name '*.dll' | xargs ldd |
     awk -v prefix="$MINGW_PREFIX/bin/" 'index($3, prefix) == 1 { print $3 }' | sort -u |
     xargs cp -t "$out"
 sed 's/$/\r/' README.md > "$out/README.txt"
+sed 's/$/\r/' README.en.md > "$out/README.en.txt"
 
 # Without the MSYS2 folders in PATH a missing DLL shows up here.
 export PATH=/usr/bin:/c/Windows/System32

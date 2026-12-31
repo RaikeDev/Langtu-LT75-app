@@ -12,7 +12,7 @@ mkdir -p dist
 
 mkdir "$work/$name"
 install -m755 rust/target/release/langtu-screen packaging/install.sh "$work/$name"
-install -m644 rust/71-langtu-lt75-access.rules rust/local.langtu.Display.desktop README.md "$work/$name"
+install -m644 rust/71-langtu-lt75-access.rules rust/local.langtu.Display.desktop README.md README.en.md "$work/$name"
 tar -C "$work" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 
 command -v dpkg-deb > /dev/null || exit 0
