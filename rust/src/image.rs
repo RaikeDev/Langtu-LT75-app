@@ -1,8 +1,14 @@
+use ::image::codecs::{gif::GifDecoder, webp::WebPDecoder};
+use ::image::metadata::Orientation;
+use ::image::{
+    AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
+    imageops::FilterType,
+};
 use std::error::Error;
 use std::fs::File;
-use std::io::{ErrorKind, Read, Seek};
+use std::io::{Cursor, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 pub const WIDTH: usize = 135;
 pub const HEIGHT: usize = 240;
@@ -11,73 +17,11 @@ pub const HEADER: usize = 256;
 pub const FRAME: usize = WIDTH * HEIGHT * 2;
 pub const MAX_FRAMES: usize = 108;
 const RGB_FRAME: usize = WIDTH * HEIGHT * 3;
-const EDIT_LIMIT: usize = 720;
+const EDIT_LIMIT: u32 = 720;
+const FILE_LIMIT: u64 = 32 * 1024 * 1024;
+const DECODE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-fn decode(file: &mut File, format: &str, delays: bool) -> Result<Vec<u8>> {
-    file.rewind()?;
-    let mut command = Command::new("/usr/bin/timeout");
-    command.args([
-        "60s",
-        "/usr/bin/magick",
-        "-limit",
-        "memory",
-        "128MiB",
-        "-limit",
-        "map",
-        "256MiB",
-        "-limit",
-        "disk",
-        "2GiB",
-        "-limit",
-        "width",
-        "8192",
-        "-limit",
-        "height",
-        "8192",
-        "-limit",
-        "list-length",
-        "109",
-        // Large photos are decoded at a reduced size, twice the editing limit.
-        "-define",
-        "jpeg:size=1440x1440",
-    ]);
-    command.arg(format);
-    if delays {
-        command.args(["-format", "%T\n", "info:"]);
-    } else {
-        command.args([
-            "-coalesce",
-            "-auto-orient",
-            "-resize",
-            "720x720>",
-            "-background",
-            "black",
-            "-alpha",
-            "remove",
-            "-colorspace",
-            "sRGB",
-            "-depth",
-            "8",
-            "-type",
-            "TrueColor",
-            "pam:-",
-        ]);
-    }
-    let result = command.stdin(Stdio::from(file.try_clone()?)).output()?;
-    if !result.status.success() {
-        let details = String::from_utf8_lossy(&result.stderr);
-        return Err(if result.status.code() == Some(124) {
-            "Изображение обрабатывается слишком долго.".into()
-        } else if details.contains("list length exceeds limit") {
-            format!("Допускается до {MAX_FRAMES} кадров.").into()
-        } else {
-            format!("Не удалось открыть изображение: {}", details.trim()).into()
-        });
-    }
-    Ok(result.stdout)
-}
 
 pub struct Frame {
     width: usize,
@@ -111,108 +55,111 @@ impl Default for View {
     }
 }
 
-fn read_frames(mut data: &[u8]) -> Result<Vec<Frame>> {
-    let mut frames = Vec::new();
-    while !data.is_empty() {
-        let header_end = data[..data.len().min(256)]
-            .windows(7)
-            .position(|line| line == b"ENDHDR\n")
-            .ok_or("Некорректный кадр изображения.")?
-            + 7;
-        let header = std::str::from_utf8(&data[..header_end])?;
-        let dimension = |key| -> Result<usize> {
-            Ok(header
-                .lines()
-                .find_map(|line| line.strip_prefix(key))
-                .ok_or("Отсутствует размер кадра.")?
-                .parse()?)
-        };
-        let width = dimension("WIDTH ")?;
-        let height = dimension("HEIGHT ")?;
-        if !header.starts_with("P7\n")
-            || dimension("DEPTH ")? != 3
-            || dimension("MAXVAL ")? != 255
-            || !(1..=EDIT_LIMIT).contains(&width)
-            || !(1..=EDIT_LIMIT).contains(&height)
-        {
-            return Err("Некорректный формат кадра изображения.".into());
+/// Shrinks the image to the editing size and puts it on a black background.
+fn frame(mut image: DynamicImage, orientation: Orientation) -> Frame {
+    // Colours under transparent pixels must not leak into their neighbours.
+    if image.color().has_alpha() {
+        let mut rgba = image.into_rgba8();
+        for pixel in rgba.pixels_mut() {
+            let [r, g, b, a] = pixel.0;
+            let blend = |value| (u16::from(value) * u16::from(a) / 255) as u8;
+            pixel.0 = [blend(r), blend(g), blend(b), 255];
         }
-        let end = header_end + width * height * 3;
-        let pixels = data
-            .get(header_end..end)
-            .ok_or("Неполный кадр изображения.")?
-            .to_vec();
-        frames.push(Frame {
-            width,
-            height,
-            pixels,
-        });
-        if frames.len() > MAX_FRAMES {
+        image = rgba.into();
+    }
+    if image.width().max(image.height()) > EDIT_LIMIT {
+        image = image.resize(EDIT_LIMIT, EDIT_LIMIT, FilterType::Lanczos3);
+    }
+    image.apply_orientation(orientation);
+    let image = image.into_rgb8();
+    Frame {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        pixels: image.into_raw(),
+    }
+}
+
+fn animation(source: Frames) -> Result<Document> {
+    let deadline = Instant::now() + DECODE_TIMEOUT;
+    let (mut frames, mut delays) = (Vec::new(), Vec::new());
+    for source in source {
+        let source = source?;
+        if frames.len() == MAX_FRAMES {
             return Err(format!("Допускается до {MAX_FRAMES} кадров.").into());
         }
-        data = &data[end..];
+        if Instant::now() > deadline {
+            return Err("Изображение обрабатывается слишком долго.".into());
+        }
+        let (numerator, denominator) = source.delay().numer_denom_ms();
+        let ms = numerator / denominator;
+        // Browsers also show frames without a usable delay for 100 ms.
+        delays.push(if ms <= 10 { 100 } else { ms });
+        frames.push(frame(
+            source.into_buffer().into(),
+            Orientation::NoTransforms,
+        ));
     }
     if frames.is_empty() {
         return Err("В файле нет кадров.".into());
     }
-    Ok(frames)
+    Ok(Document { frames, delays })
 }
 
-fn parse_delays(timing: &[u8], unit: u32) -> Result<Vec<u32>> {
-    std::str::from_utf8(timing)?
-        .lines()
-        .map(|line| {
-            let ms = line.trim().parse::<u32>()?.saturating_mul(unit);
-            // Browsers also show frames without a usable delay for 100 ms.
-            Ok(if ms <= 10 { 100 } else { ms })
+fn decode(data: &[u8]) -> Result<Document> {
+    let format = ::image::guess_format(data)
+        .ok()
+        .filter(|format| {
+            matches!(
+                format,
+                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
+            )
         })
-        .collect()
+        .ok_or("Поддерживаются PNG, JPEG, WebP и GIF.")?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    let source = Cursor::new(data);
+    if format == ImageFormat::Gif {
+        let mut decoder = GifDecoder::new(source)?;
+        decoder.set_limits(limits)?;
+        return animation(decoder.into_frames());
+    }
+    if format == ImageFormat::WebP {
+        let mut decoder = WebPDecoder::new(source.clone())?;
+        if decoder.has_animation() {
+            decoder.set_limits(limits)?;
+            return animation(decoder.into_frames());
+        }
+    }
+    let mut reader = ImageReader::with_format(source, format);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    Ok(Document {
+        frames: vec![frame(DynamicImage::from_decoder(decoder)?, orientation)],
+        delays: vec![100],
+    })
 }
 
 pub fn load(path: &Path) -> Result<Document> {
-    let source = std::fs::metadata(path)?;
-    if !source.is_file() {
+    // Checked before opening, which would wait forever on a pipe.
+    if !std::fs::metadata(path)?.is_file() {
         return Err("Выбери обычный файл изображения.".into());
     }
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > 32 * 1024 * 1024 {
+    let mut data = Vec::new();
+    File::open(path)?
+        .take(FILE_LIMIT + 1)
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > FILE_LIMIT {
         return Err("Выбери обычный файл размером до 32 МБ.".into());
     }
-    let mut magic = [0; 12];
-    match file.read_exact(&mut magic) {
-        Err(error) if error.kind() != ErrorKind::UnexpectedEof => return Err(error.into()),
-        _ => {}
-    }
-    let format = if magic.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png:-"
-    } else if magic.starts_with(b"\xff\xd8\xff") {
-        "jpeg:-"
-    } else if magic.starts_with(b"GIF87a") || magic.starts_with(b"GIF89a") {
-        "gif:-"
-    } else if magic.starts_with(b"RIFF") && &magic[8..] == b"WEBP" {
-        "webp:-"
-    } else {
-        return Err("Поддерживаются PNG, JPEG, WebP и GIF.".into());
-    };
-
-    let frames = read_frames(&decode(&mut file, format, false)?)?;
-    let count = frames.len();
-    if count > 1 && !matches!(format, "gif:-" | "webp:-") {
-        return Err("Для анимации используй GIF или WebP.".into());
-    }
-    let delays = if count > 1 {
-        let timing = decode(&mut file, format, true)?;
-        // ImageMagick reports GIF delays in centiseconds and WebP delays in milliseconds.
-        let delays = parse_delays(&timing, if format == "gif:-" { 10 } else { 1 })?;
-        if delays.len() != count {
-            return Err("Число задержек не совпадает с числом кадров.".into());
+    decode(&data).map_err(|error| {
+        if error.is::<::image::ImageError>() {
+            format!("Не удалось открыть изображение: {error}").into()
+        } else {
+            error
         }
-        delays
-    } else {
-        vec![100]
-    };
-    Ok(Document { frames, delays })
+    })
 }
 
 // Source pixels under a span and their weights. A span one pixel wide gives linear interpolation.
@@ -431,27 +378,54 @@ mod tests {
     }
 
     #[test]
-    fn delays_are_limited_after_speed() {
-        assert_eq!(
-            parse_delays(b"0\n1\n2\n100\n", 10).unwrap(),
-            [100, 100, 20, 1000]
-        );
-        assert_eq!(parse_delays(b"250\n", 1).unwrap(), [250]);
-        assert!(parse_delays(b"x\n", 10).is_err());
+    fn frame_delay_is_limited_after_speed() {
         assert_eq!(frame_delay(40, 1.0), 20);
         assert_eq!(frame_delay(1000, 1.0), 255);
         assert_eq!(frame_delay(200, 2.0), 50);
     }
 
     #[test]
-    fn pam_frames_are_parsed_and_checked() {
-        let header = b"P7\nWIDTH 2\nHEIGHT 1\nDEPTH 3\nMAXVAL 255\nTUPLTYPE RGB\nENDHDR\n";
-        let mut data = [header.as_slice(), &[1, 2, 3, 4, 5, 6]].concat();
-        data.extend_from_within(..);
-        let frames = read_frames(&data).unwrap();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[1].pixels, [1, 2, 3, 4, 5, 6]);
-        assert!(read_frames(&data[..data.len() - 1]).is_err());
-        assert!(read_frames(&[]).is_err());
+    fn gif_frames_keep_their_order_and_delays() {
+        use ::image::{Delay, Rgba, RgbaImage, codecs::gif::GifEncoder};
+        let gif = |count: usize| {
+            let mut data = Vec::new();
+            let frames = (0..count).map(|index| {
+                let color = if index == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 255]
+                };
+                ::image::Frame::from_parts(
+                    RgbaImage::from_pixel(2, 1, Rgba(color)),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(if index == 0 { 0 } else { 250 }, 1),
+                )
+            });
+            GifEncoder::new(&mut data).encode_frames(frames).unwrap();
+            data
+        };
+        let document = decode(&gif(2)).unwrap();
+        assert_eq!(document.delays, [100, 250]);
+        assert_eq!(document.frames[0].pixels, [255, 0, 0, 255, 0, 0]);
+        assert_eq!(document.frames[1].pixels, [0, 0, 255, 0, 0, 255]);
+        assert_eq!(decode(&gif(MAX_FRAMES)).unwrap().frames.len(), MAX_FRAMES);
+        assert!(decode(&gif(MAX_FRAMES + 1)).is_err());
+    }
+
+    #[test]
+    fn large_transparent_png_is_shrunk_onto_black() {
+        use ::image::{Rgba, RgbaImage};
+        let mut data = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(1440, 720, Rgba([255, 255, 255, 0]))
+            .write_to(&mut data, ImageFormat::Png)
+            .unwrap();
+        let data = data.into_inner();
+        let document = decode(&data).unwrap();
+        let frame = &document.frames[0];
+        assert_eq!((frame.width, frame.height), (720, 360));
+        assert!(frame.pixels.iter().all(|&value| value == 0));
+        assert!(decode(&data[..data.len() / 2]).is_err());
+        assert!(decode(b"BM not supported").is_err());
     }
 }

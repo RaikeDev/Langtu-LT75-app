@@ -11,4 +11,5 @@ strip = true
 [dependencies]
 adw = { version = "0.8", package = "libadwaita", features = ["v1_7"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_16"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 libc = "0.2"
