@@ -6,20 +6,14 @@
 
 It was made because the vendor's program froze for the author when changing the picture on the screen, and its interface turned out to be inconvenient.
 
-![The langtu-screen window](docs/app-en.png)
+## Comparison with the vendor's program
 
-## Why it is better than the vendor's program
-
-- **The picture on the screen does change.** Writing to slot 1 is tested on the keyboard under Linux. It runs in the background, so the window is not blocked, and the keyboard confirms every block of data.
-- **Linux and Windows.** The same program with the same window. The vendor's one is made for Windows only.
-- **A simple window.** Four tabs. Drop a file into the window, crop, zoom and rotate it, and see at once how it will fit the screen.
-- **More formats.** WebP opens in addition to PNG, JPEG and GIF.
-- **It never writes on its own.** Settings reach the keyboard only by a button or a command. The vendor's program writes the time when it starts and the lighting when its tab is opened.
-- **Russian language.** The vendor's program has only English and Chinese.
-- **Command line.** The picture, clock and lighting colour can be changed from scripts.
-- **Open code.** You can see what exactly is sent to the keyboard and build the program yourself.
-
-What is still missing is listed in the [full comparison](#comparison-with-the-vendors-program).
+| Vendor's program | langtu-screen |
+| --- | --- |
+| ![Screen, Vendor's program](docs/vendor-screen.png) | ![Screen, langtu-screen](docs/app-screen-en.png) |
+| ![Lighting, Vendor's program](docs/vendor-lighting.png) | ![Lighting, langtu-screen](docs/app-lighting-en.png) |
+| ![Keys, Vendor's program](docs/vendor-keys.png) | ![Keys, langtu-screen](docs/app-keys-en.png) |
+| ![Settings, Vendor's program](docs/vendor-settings.png) | ![Settings, langtu-screen](docs/app-settings-en.png) |
 
 ## Installation
 
@@ -46,6 +40,8 @@ Without arguments the program opens a window with four tabs:
 
 The program cannot read settings from the keyboard, so it shows the last ones it wrote. They are stored in `~/.config/langtu-screen/keyboard.ini`, on Windows in `%LOCALAPPDATA%\langtu-screen\keyboard.ini`. Macros, the Fn layer and music lighting are not supported.
 
+Writing a picture, the clock and the settings are tested on the keyboard itself under Linux. Animations, lighting, key remapping and Windows are not tested yet.
+
 The language of the window and commands, English or Russian, follows the system. You can choose another one on the Settings tab, it applies after the program is restarted.
 
 Other commands:
@@ -60,34 +56,6 @@ Other commands:
 | `langtu-screen status` | check the connection and access |
 
 PNG, JPEG, WebP and GIF up to 32 MB are supported. An animation (GIF or WebP, up to 108 frames) goes to slot 1, a picture to any of the three slots, with the `upload` command to slot 2. The previous content of the slot is replaced and cannot be read back from the keyboard. A frame is shown for 510 ms at most.
-
-## Comparison with the vendor's program
-
-Compared with LANGTU Driver Beta 1.0.0.7.
-
-![The vendor's program window](docs/vendor.png)
-
-| Feature | Vendor's | langtu-screen |
-| --- | --- | --- |
-| System | Windows | Linux, Windows |
-| Language | English, Chinese | English, Russian |
-| Connection | cable, 2.4 GHz (screen over the cable only) | cable |
-| Picture in any of the three slots | yes | yes |
-| Animation in slot 1 | yes | yes * |
-| Crop, zoom and rotation | not found | yes |
-| WebP | no | yes |
-| Drawing, text, frame editing, GIF export | yes | no |
-| Clock sync | yes | yes |
-| 19 lighting effects, separate colour for each key | yes | yes * |
-| Music lighting and effects streamed from the computer | yes | no |
-| Key remapping, combinations, mouse, multimedia | yes | yes * |
-| Fn layer and macros | yes | no |
-| Sleep, key response delay, blocking of Win, Alt + Tab, Alt + F4 | yes | yes |
-| Profiles, keyboard reset, firmware update | yes | no |
-| Command line | not found | yes |
-| Writes to the keyboard without a button press | yes: the time at start, the lighting when its tab is opened | no |
-
-\* Implemented, but not yet tested on the keyboard itself. The Windows version has not been tested on real Windows with the keyboard yet.
 
 ## Building
 
