@@ -20,7 +20,6 @@ pub enum Request {
     Section(Section),
     Profile(String),
     Defaults,
-    #[cfg(not(windows))]
     Music(bool),
 }
 

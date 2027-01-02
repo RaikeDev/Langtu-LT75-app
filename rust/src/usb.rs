@@ -330,7 +330,6 @@ pub fn key_macros(macros: &Macros) -> io::Result<()> {
     })
 }
 
-#[cfg(not(windows))]
 /// Shows key colours without storing them until `frame` returns nothing.
 pub fn stream(mut frame: impl FnMut() -> io::Result<Option<Colors>>) -> io::Result<()> {
     let _bus = bus();
@@ -357,7 +356,6 @@ pub fn stream(mut frame: impl FnMut() -> io::Result<Option<Colors>>) -> io::Resu
     Ok(())
 }
 
-#[cfg(not(windows))]
 /// Unlike the stored colours, the streamed ones follow each other without gaps.
 fn stream_reports(colors: &Colors) -> [Report; 9] {
     let mut reports = [[0; REPORT_SIZE]; 9];
@@ -748,7 +746,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn streamed_colors_are_dense() {
         let mut colors = [[0; 3]; KEYS.len()];

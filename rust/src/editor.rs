@@ -9,7 +9,6 @@ use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-#[cfg(not(windows))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -98,7 +97,6 @@ struct Editor {
     charge: Cell<Option<u8>>,
     asked: Cell<Option<Instant>>,
     music: adw::SwitchRow,
-    #[cfg(not(windows))]
     stop_music: RefCell<Option<Arc<AtomicBool>>>,
     closing: Cell<bool>,
     text: adw::EntryRow,
@@ -310,7 +308,6 @@ impl Editor {
         );
     }
 
-    #[cfg(not(windows))]
     fn play_music(&self, on: bool) {
         if !on {
             if let Some(stop) = self.stop_music.take() {
@@ -441,7 +438,6 @@ impl Editor {
     }
 
     fn apply(&self, request: Request) {
-        #[cfg(not(windows))]
         if let Request::Music(on) = request {
             return self.play_music(on);
         }
@@ -463,7 +459,6 @@ impl Editor {
                     Request::Section(section) => (store::apply(&section), false),
                     Request::Profile(name) => (store::apply_profile(&name), true),
                     Request::Defaults => (store::apply_defaults(), true),
-                    #[cfg(not(windows))]
                     Request::Music(_) => unreachable!("handled above"),
                 };
                 let result = result.map(message).map_err(|error| error.to_string());
@@ -830,7 +825,6 @@ fn build(app: &adw::Application) -> Rc<Editor> {
             "Пока включено, клавиши показывают звук компьютера. Работает по кабелю",
         ))
         .build();
-    #[cfg(not(windows))]
     music.connect_active_notify(glib::clone!(
         #[strong]
         submit,
@@ -922,7 +916,6 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         charge: Cell::new(None),
         asked: Cell::new(None),
         music,
-        #[cfg(not(windows))]
         stop_music: RefCell::default(),
         closing: Cell::new(false),
         text,
@@ -1119,7 +1112,6 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     let owner = editor.clone();
     window.connect_close_request(move |_| {
         if owner.state.borrow().busy {
-            #[cfg(not(windows))]
             if owner.music.is_active() {
                 owner.closing.set(true);
                 owner.play_music(false);

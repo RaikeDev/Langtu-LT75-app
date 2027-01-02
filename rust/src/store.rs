@@ -255,7 +255,6 @@ fn apply_all(saved: Saved) -> Result<()> {
 }
 
 /// Brings back the lighting after colours that were not stored.
-#[cfg(not(windows))]
 pub fn restore_lighting() -> Result<()> {
     let saved = load()?;
     if saved.light.mode == usb::PER_KEY {

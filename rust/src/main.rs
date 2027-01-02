@@ -11,9 +11,11 @@ mod keys;
 mod lang;
 mod macro_page;
 mod macros;
-#[cfg(not(windows))]
 mod music;
 mod pages;
+#[cfg_attr(windows, path = "sound_windows.rs")]
+#[cfg_attr(not(windows), path = "sound_linux.rs")]
+mod sound;
 mod status;
 mod store;
 mod usb;

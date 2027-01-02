@@ -17,4 +17,5 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+cpal = { version = "0.18", default-features = false }
 hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
