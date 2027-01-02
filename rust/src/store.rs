@@ -84,10 +84,11 @@ fn parse(file: &glib::KeyFile) -> Saved {
     };
     Saved {
         light: Light {
-            mode: number("light", "mode", &known, 1),
+            // The defaults come from the layout file of the vendor program.
+            mode: number("light", "mode", &known, 11),
             color: bytes("light", "color").unwrap_or([255, 241, 218]),
-            rainbow: flag("light", "rainbow"),
-            brightness: number("light", "brightness", &level, 3),
+            rainbow: file.boolean("light", "rainbow").unwrap_or(true),
+            brightness: number("light", "brightness", &level, 5),
             speed: number("light", "speed", &level, 3),
             reverse: flag("light", "reverse"),
         },
@@ -414,7 +415,8 @@ mod tests {
         file.set_integer("settings", "sleep", 9);
         file.set_string("keys", &KEYS[0].code.to_string(), "060001");
         let saved = parse(&file);
-        assert_eq!((saved.light.mode, saved.settings.sleep), (1, 2));
+        assert_eq!((saved.light.mode, saved.settings.sleep), (11, 2));
+        assert!(saved.light.rainbow);
         assert_eq!(saved.actions[0], Action(None));
     }
 }
