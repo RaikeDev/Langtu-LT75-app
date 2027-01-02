@@ -1,7 +1,7 @@
 //! Keyboard access through hidraw.
 
 use crate::lang::tr;
-use crate::usb::{REPORT_SIZE, Report, failure, not_connected, several};
+use crate::usb::{Link, REPORT_SIZE, Report, failure, not_connected, several};
 use libc::{Ioctl, c_int};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -16,6 +16,11 @@ const GET_FEATURE: Ioctl = libc::_IOWR::<[u8; REPORT_SIZE + 1]>(b'H' as u32, 7);
 const RAW_INFO: Ioctl = libc::_IOR::<[u8; 8]>(b'H' as u32, 3);
 
 pub struct Hid(File);
+
+pub struct Device {
+    link: Link,
+    path: PathBuf,
+}
 
 fn check_rc(result: c_int) -> io::Result<usize> {
     if result < 0 {
@@ -56,32 +61,34 @@ fn node(device: &Path, interface: u8) -> io::Result<PathBuf> {
     Err(failure(missing))
 }
 
-pub fn device() -> io::Result<PathBuf> {
+pub fn device(link: Link) -> io::Result<Device> {
+    let (vendor, id, product) = link.usb();
     let mut found = None;
     for entry in fs::read_dir("/sys/bus/usb/devices")? {
         let path = entry?.path();
-        if attr(&path, "product", "LT75PR0-USB")
-            && attr(&path, "idVendor", "0c45")
-            && attr(&path, "idProduct", "8009")
+        if attr(&path, "product", product)
+            && attr(&path, "idVendor", &format!("{vendor:04x}"))
+            && attr(&path, "idProduct", &format!("{id:04x}"))
         {
             if found.is_some() {
                 return Err(several());
             }
-            found = Some(path);
+            found = Some(Device { link, path });
         }
     }
     found.ok_or_else(not_connected)
 }
 
-pub fn open(device: &Path, interface: u8) -> io::Result<Hid> {
+pub fn open(device: &Device, interface: u8) -> io::Result<Hid> {
+    let (vendor, id, _) = device.link.usb();
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(node(device, interface)?)
+        .open(node(&device.path, interface)?)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::PermissionDenied {
-                failure(tr("No USB access to the LT75 Pro. Check the cable and that your local session is active.", "USB-доступ к LT75 Pro недоступен. Проверь проводное подключение и активный локальный сеанс."))
+                failure(tr("No USB access to the LT75 Pro. Check that the access rule is installed, then reconnect the cable or the receiver.", "USB-доступ к LT75 Pro недоступен. Проверь, что правило доступа установлено, и переподключи кабель или приёмник."))
             } else {
                 error
             }
@@ -90,8 +97,8 @@ pub fn open(device: &Path, interface: u8) -> io::Result<Hid> {
     // struct hidraw_devinfo layout is u32 bus, u16 vendor, u16 product.
     check_rc(unsafe { libc::ioctl(file.as_raw_fd(), RAW_INFO, info.as_mut_ptr()) })?;
     if u32::from_ne_bytes(info[..4].try_into().unwrap()) != 3
-        || u16::from_ne_bytes([info[4], info[5]]) != 0x0c45
-        || u16::from_ne_bytes([info[6], info[7]]) != 0x8009
+        || u16::from_ne_bytes([info[4], info[5]]) != vendor
+        || u16::from_ne_bytes([info[6], info[7]]) != id
     {
         return Err(failure(tr(
             "The USB device has changed. Start the operation again.",
@@ -133,8 +140,8 @@ impl Hid {
         // The kernel may leave out the zero report ID.
         if written != packet.len() - 1 && written != packet.len() {
             return Err(failure(tr(
-                "Incomplete image block over USB.",
-                "Неполный блок изображения по USB.",
+                "Incomplete data block over USB.",
+                "Неполный блок данных по USB.",
             )));
         }
         Ok(())

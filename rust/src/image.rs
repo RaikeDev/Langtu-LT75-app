@@ -1,9 +1,10 @@
 use crate::lang::{tr, trf};
-use ::image::codecs::{gif::GifDecoder, webp::WebPDecoder};
+use ::image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
+use ::image::codecs::webp::WebPDecoder;
 use ::image::metadata::Orientation;
 use ::image::{
-    AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
-    imageops::FilterType,
+    AnimationDecoder, Delay, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
+    Rgba, RgbaImage, imageops::FilterType,
 };
 use std::error::Error;
 use std::fs::File;
@@ -257,12 +258,46 @@ impl Frame {
 }
 
 impl Document {
-    pub fn payload(&self, slot: u8, view: View, speed: f64) -> Result<Vec<u8>> {
+    /// A frame as the screen shows it. The text is a premultiplied RGBA picture of the whole
+    /// screen or nothing.
+    pub fn render(&self, index: usize, view: View, text: &[u8]) -> Vec<u8> {
+        let mut pixels = self.frames[index].render(view);
+        let layers = pixels.as_chunks_mut::<3>().0.iter_mut();
+        for (pixel, [r, g, b, alpha]) in layers.zip(text.as_chunks::<4>().0) {
+            for (below, above) in pixel.iter_mut().zip([r, g, b]) {
+                let rest = u16::from(*below) * u16::from(255 - alpha) / 255;
+                *below = above.saturating_add(rest as u8);
+            }
+        }
+        pixels
+    }
+
+    /// The edited animation as a GIF file.
+    pub fn export(&self, view: View, speed: f64, text: &[u8]) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        let mut encoder = GifEncoder::new_with_speed(&mut data, 10);
+        encoder.set_repeat(Repeat::Infinite)?;
+        for (index, &delay) in self.delays.iter().enumerate() {
+            let pixels = self.render(index, view, text);
+            let image = RgbaImage::from_fn(WIDTH as u32, HEIGHT as u32, |x, y| {
+                let at = (y as usize * WIDTH + x as usize) * 3;
+                Rgba([pixels[at], pixels[at + 1], pixels[at + 2], 255])
+            });
+            // GIF counts time in steps of 10 ms, and browsers slow down shorter delays than 20.
+            let ms = (u32::from(frame_delay(delay, speed)) * 2).next_multiple_of(10);
+            let delay = Delay::from_numer_denom_ms(ms.max(20), 1);
+            encoder.encode_frame(::image::Frame::from_parts(image, 0, 0, delay))?;
+        }
+        drop(encoder);
+        Ok(data)
+    }
+
+    pub fn payload(&self, slot: u8, view: View, speed: f64, text: &[u8]) -> Result<Vec<u8>> {
         let mut payload = vec![0xff; HEADER];
         payload[0] = self.frames.len() as u8;
-        for (index, frame) in self.frames.iter().enumerate() {
-            payload[index + 1] = frame_delay(self.delays[index], speed);
-            push_pixels(&mut payload, frame.render(view));
+        for (index, &delay) in self.delays.iter().enumerate() {
+            payload[index + 1] = frame_delay(delay, speed);
+            push_pixels(&mut payload, self.render(index, view, text));
         }
         payload.resize(payload.len().next_multiple_of(CHUNK), 0xff);
         validate(slot, &payload)?;
@@ -287,7 +322,7 @@ fn push_pixels(payload: &mut Vec<u8>, rgb: Vec<u8>) {
 pub fn prepare(path: &Path) -> Result<(u8, Vec<u8>)> {
     let document = load(path)?;
     let slot = if document.frames.len() == 1 { 2 } else { 1 };
-    Ok((slot, document.payload(slot, View::default(), 1.0)?))
+    Ok((slot, document.payload(slot, View::default(), 1.0, &[])?))
 }
 
 pub fn validate(slot: u8, payload: &[u8]) -> Result<()> {
@@ -359,7 +394,7 @@ mod tests {
             x: 20.0,
             ..View::default()
         };
-        let data = doc.payload(1, view, 0.5).unwrap();
+        let data = doc.payload(1, view, 0.5, &[]).unwrap();
         assert_eq!(&data[..3], &[2, 100, 200]);
         assert_eq!(
             &data[HEADER..HEADER + FRAME],
@@ -371,9 +406,9 @@ mod tests {
             delays: vec![100],
         };
         for slot in 1..=3 {
-            assert!(still.payload(slot, view, 1.0).is_ok());
+            assert!(still.payload(slot, view, 1.0, &[]).is_ok());
         }
-        assert!(still.payload(4, view, 1.0).is_err());
+        assert!(still.payload(4, view, 1.0, &[]).is_err());
     }
 
     #[test]
@@ -417,7 +452,6 @@ mod tests {
 
     #[test]
     fn gif_frames_keep_their_order_and_delays() {
-        use ::image::{Delay, Rgba, RgbaImage, codecs::gif::GifEncoder};
         let gif = |count: usize| {
             let mut data = Vec::new();
             let frames = (0..count).map(|index| {
@@ -445,8 +479,30 @@ mod tests {
     }
 
     #[test]
+    fn text_is_drawn_over_every_exported_frame() {
+        let document = Document {
+            frames: vec![striped_frame(), striped_frame()],
+            delays: vec![100, 200],
+        };
+        let view = View {
+            cover: true,
+            ..View::default()
+        };
+        let mut text = vec![0; WIDTH * HEIGHT * 4];
+        text[..4].copy_from_slice(&[0, 255, 0, 255]);
+        text[4..8].copy_from_slice(&[0, 100, 0, 127]);
+        let pixels = document.render(0, view, &text);
+        assert_eq!(pixels[..9], [0, 255, 0, 128, 100, 0, 255, 0, 0]);
+        let exported = decode(&document.export(view, 2.0, &text).unwrap()).unwrap();
+        assert_eq!(exported.delays, [50, 100]);
+        for frame in &exported.frames {
+            assert_eq!((frame.width, frame.height), (WIDTH, HEIGHT));
+            assert!(frame.pixels[1] > 200 && frame.pixels[0] < 50);
+        }
+    }
+
+    #[test]
     fn large_transparent_png_is_shrunk_onto_black() {
-        use ::image::{Rgba, RgbaImage};
         let mut data = Cursor::new(Vec::new());
         RgbaImage::from_pixel(1440, 720, Rgba([255, 255, 255, 0]))
             .write_to(&mut data, ImageFormat::Png)

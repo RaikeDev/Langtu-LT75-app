@@ -9,6 +9,10 @@ mod image;
 mod keyboard;
 mod keys;
 mod lang;
+mod macro_page;
+mod macros;
+#[cfg(not(windows))]
+mod music;
 mod pages;
 mod store;
 mod usb;
@@ -28,7 +32,7 @@ fn usage() -> &'static str {
 }
 
 fn upload(path: &Path) -> Result<String> {
-    usb::device()?;
+    usb::require_cable()?;
     let (slot, payload) = image::prepare(path)?;
     upload_payload(slot, &payload, |_| {})
 }
@@ -94,14 +98,20 @@ fn run() -> Result<()> {
             Ok(())
         }
         [arg] if arg == "status" => {
-            usb::check_access()?;
-            println!(
-                "{}",
-                tr(
+            let text = match usb::check_access()? {
+                usb::Link::Cable => tr(
                     "LT75 Pro is connected. Both of its service USB interfaces are available.",
-                    "LT75 Pro подключена. Оба служебных USB-интерфейса доступны."
-                )
-            );
+                    "LT75 Pro подключена. Оба служебных USB-интерфейса доступны.",
+                ),
+                usb::Link::Radio => tr(
+                    "The 2.4 GHz receiver of the LT75 Pro is available.",
+                    "Приёмник 2,4 ГГц от LT75 Pro доступен.",
+                ),
+            };
+            println!("{text}");
+            if let Ok(Some(charge)) = usb::battery() {
+                println!("{}", trf!("Battery: {charge}%", "Заряд: {charge} %"));
+            }
             Ok(())
         }
         [arg, color, level] if arg == "light" => {

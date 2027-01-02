@@ -1,19 +1,23 @@
 use crate::lang::{tr, trf};
-use crate::pages::{self, Page, Submit, slider};
-use crate::store::{self, Section};
-use crate::{TITLE, clock, image, keyboard, upload_payload, usb};
+use crate::pages::{self, Page, Request, Submit, slider};
+use crate::store::{self, Saved};
+use crate::{TITLE, clock, image, keyboard, macro_page, upload_payload, usb};
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{cairo, gdk, gio, glib, graphene, pango};
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 struct State {
     document: Option<Arc<image::Document>>,
     view: image::View,
+    /// The caption drawn over the picture, see `image::Document::render`.
+    text: Arc<Vec<u8>>,
     drag_start: (f64, f64),
     current: usize,
     speed: f64,
@@ -27,6 +31,7 @@ impl Default for State {
         Self {
             document: None,
             view: image::View::default(),
+            text: Arc::default(),
             drag_start: (0.0, 0.0),
             current: 0,
             speed: 1.0,
@@ -54,12 +59,15 @@ fn wait() -> &'static str {
 enum Work {
     Open(String, Result<image::Document, String>),
     Write(Result<String, String>),
+    /// Every setting has changed, so the pages must show the new ones.
+    Replace(Result<String, String>),
+    Battery(Option<u8>),
     Progress(f64),
 }
 
 struct Editor {
     state: RefCell<State>,
-    connected: Cell<bool>,
+    link: Cell<Option<usb::Link>>,
     tx: mpsc::Sender<Work>,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
@@ -70,7 +78,18 @@ struct Editor {
     editing: gtk::Box,
     open: [gtk::Button; 2],
     save: gtk::Button,
-    writers: Vec<gtk::Button>,
+    writers: RefCell<Vec<gtk::Button>>,
+    pages: [adw::Bin; 4],
+    battery: gtk::Label,
+    asked: Cell<Option<Instant>>,
+    music: adw::SwitchRow,
+    #[cfg(not(windows))]
+    stop_music: RefCell<Option<Arc<AtomicBool>>>,
+    closing: Cell<bool>,
+    text: adw::EntryRow,
+    text_color: gtk::ColorDialogButton,
+    text_size: gtk::Scale,
+    text_place: adw::ComboRow,
     fit: adw::ToggleGroup,
     zoom: gtk::Scale,
     animation: adw::PreferencesGroup,
@@ -97,7 +116,7 @@ impl Editor {
     fn render(&self) {
         let state = self.state.borrow();
         if let Some(doc) = &state.document {
-            self.set_pixels(doc.frames[state.current].render(state.view));
+            self.set_pixels(doc.render(state.current, state.view, &state.text));
             self.frame
                 .set_text(&format!("{} / {}", state.current + 1, doc.frames.len()));
         }
@@ -105,27 +124,205 @@ impl Editor {
 
     fn controls(&self) {
         let state = self.state.borrow();
-        let ready = !state.busy && self.connected.get();
+        let ready = !state.busy && self.link.get().is_some();
         self.editing
             .set_sensitive(state.document.is_some() && !state.busy);
         for open in &self.open {
             open.set_sensitive(!state.busy);
         }
-        self.save.set_sensitive(ready && state.document.is_some());
-        for writer in &self.writers {
+        let cable = self.link.get() == Some(usb::Link::Cable);
+        self.save
+            .set_sensitive(ready && cable && state.document.is_some());
+        self.save.set_tooltip_text((!cable).then_some(tr(
+            "Pictures are written only over the cable",
+            "Картинки записываются только по кабелю",
+        )));
+        for writer in self.writers.borrow().iter() {
             writer.set_sensitive(ready);
         }
-        self.banner.set_revealed(!self.connected.get());
+        self.music
+            .set_sensitive(self.music.is_active() || (ready && cable));
+        self.banner.set_revealed(self.link.get().is_none());
     }
 
     fn check_connection(&self) {
-        let found = usb::device();
+        let found = usb::link();
         if let Err(error) = &found {
             self.banner.set_title(&error.to_string());
         }
-        if self.connected.replace(found.is_ok()) != found.is_ok() {
+        let link = found.ok();
+        if self.link.replace(link) != link {
             self.controls();
         }
+        self.check_battery();
+    }
+
+    /// The vendor program asks every 15 seconds too.
+    fn check_battery(&self) {
+        if self.link.get() != Some(usb::Link::Radio) {
+            self.battery.set_visible(false);
+            self.asked.set(None);
+            return;
+        }
+        let recent = |asked: Instant| asked.elapsed() < Duration::from_secs(15);
+        if self.asked.get().is_some_and(recent) {
+            return;
+        }
+        self.asked.set(Some(Instant::now()));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Work::Battery(usb::battery().ok().flatten()));
+        });
+    }
+
+    fn show_battery(&self, charge: Option<u8>) {
+        // A sleeping keyboard does not answer. Its last known charge stays visible.
+        if let Some(charge) = charge {
+            self.battery.set_text(&format!("{charge} %"));
+            self.battery.set_visible(true);
+        }
+    }
+
+    /// Creates the pages anew from the saved settings.
+    fn show_pages(&self, saved: Saved, clock: &gtk::Button, submit: &Submit) {
+        // These two outlive the pages they are on.
+        if let Some(row) = clock.ancestor(adw::ActionRow::static_type()) {
+            row.downcast::<adw::ActionRow>().unwrap().remove(clock);
+        }
+        if let Some(list) = self.music.parent().and_downcast::<gtk::ListBox>() {
+            list.remove(&self.music);
+        }
+        let pages = [
+            pages::lighting(saved.light, saved.colors, &self.music, submit.clone()),
+            pages::keymap(saved.actions, saved.fn_actions, submit.clone()),
+            macro_page::macros(saved.macros, submit.clone()),
+            pages::settings(saved.settings, clock, submit.clone()),
+        ];
+        let mut writers = vec![clock.clone()];
+        for (Page { widget, apply }, bin) in pages.into_iter().zip(&self.pages) {
+            bin.set_child(Some(&widget));
+            writers.push(apply);
+        }
+        *self.writers.borrow_mut() = writers;
+    }
+
+    /// Draws the caption the same way as the system draws text, with any script and emoji.
+    fn draw_text(&self) {
+        let text = self.text.text();
+        let pixels = if text.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.caption(&text).unwrap_or_else(|error| {
+                self.fail(&error.to_string());
+                Vec::new()
+            })
+        };
+        self.state.borrow_mut().text = Arc::new(pixels);
+        self.render();
+    }
+
+    fn caption(&self, text: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        const MARGIN: i32 = 6;
+        let (width, height) = (image::WIDTH as i32, image::HEIGHT as i32);
+        let layout = self.preview.create_pango_layout(Some(text));
+        let mut font = pango::FontDescription::new();
+        font.set_family("Sans");
+        font.set_weight(pango::Weight::Bold);
+        font.set_absolute_size(self.text_size.value() * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&font));
+        layout.set_width((width - 2 * MARGIN) * pango::SCALE);
+        layout.set_wrap(pango::WrapMode::WordChar);
+        layout.set_alignment(pango::Alignment::Center);
+        let free = height - layout.pixel_size().1 - 2 * MARGIN;
+        let top = MARGIN + free.max(0) * self.text_place.selected() as i32 / 2;
+        let snapshot = gtk::Snapshot::new();
+        snapshot.translate(&graphene::Point::new(MARGIN as f32, top as f32));
+        snapshot.append_layout(&layout, &self.text_color.rgba());
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)?;
+        if let Some(node) = snapshot.to_node() {
+            node.draw(&cairo::Context::new(&surface)?);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data()?;
+        let pixels = data.chunks(stride).flat_map(|row| {
+            let pixels = row[..image::WIDTH * 4].as_chunks::<4>().0.iter();
+            pixels.flat_map(|&pixel| {
+                let [alpha, red, green, blue] = u32::from_ne_bytes(pixel).to_be_bytes();
+                [red, green, blue, alpha]
+            })
+        });
+        Ok(pixels.collect())
+    }
+
+    /// Saves the edited animation as a GIF file.
+    fn export(self: &Rc<Self>) {
+        let chooser = gtk::FileDialog::builder()
+            .title(tr("Save the animation", "Сохранить анимацию"))
+            .initial_name("langtu-screen.gif")
+            .build();
+        let weak = Rc::downgrade(self);
+        chooser.save(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                let path = result.ok().and_then(|file| file.path());
+                let (Some(editor), Some(path)) = (weak.upgrade(), path) else {
+                    return;
+                };
+                let state = editor.state.borrow();
+                let (Some(doc), false) = (state.document.clone(), state.busy) else {
+                    return;
+                };
+                let (view, speed, text) = (state.view, state.speed, state.text.clone());
+                drop(state);
+                editor.start(
+                    tr("Saving the GIF…", "Сохраняю GIF…"),
+                    move || {
+                        Work::Write(
+                            doc.export(view, speed, &text)
+                                .and_then(|data| Ok(std::fs::write(&path, data)?))
+                                .map(|()| tr("The GIF is saved.", "GIF сохранён.").into())
+                                .map_err(|error| error.to_string()),
+                        )
+                    },
+                );
+            },
+        );
+    }
+
+    #[cfg(not(windows))]
+    fn play_music(&self, on: bool) {
+        if !on {
+            if let Some(stop) = self.stop_music.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.state.borrow().busy {
+            self.music.set_active(false);
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.stop_music.borrow_mut() = Some(stop.clone());
+        self.start(
+            tr(
+                "The lighting follows the sound of the computer",
+                "Подсветка повторяет звук компьютера",
+            ),
+            move || {
+                Work::Write(
+                    crate::music::play(&stop)
+                        .map(|()| {
+                            tr(
+                                "The usual lighting is back.",
+                                "Обычная подсветка возвращена.",
+                            )
+                            .into()
+                        })
+                        .map_err(|error| error.to_string()),
+                )
+            },
+        );
     }
 
     fn notify(&self, message: &str) {
@@ -182,7 +379,7 @@ impl Editor {
     }
 
     fn save(&self) {
-        let (doc, view, speed) = {
+        let (doc, view, speed, text) = {
             let state = self.state.borrow();
             if state.busy {
                 return;
@@ -190,7 +387,7 @@ impl Editor {
             let Some(doc) = state.document.clone() else {
                 return;
             };
-            (doc, state.view, state.speed)
+            (doc, state.view, state.speed, state.text.clone())
         };
         let slot = if doc.frames.len() > 1 {
             1
@@ -205,7 +402,7 @@ impl Editor {
                     let _ = tx.send(Work::Progress(done));
                 };
                 Work::Write(
-                    doc.payload(slot, view, speed)
+                    doc.payload(slot, view, speed, &text)
                         .and_then(|payload| upload_payload(slot, &payload, report))
                         .map_err(|error| error.to_string()),
                 )
@@ -223,24 +420,38 @@ impl Editor {
         );
     }
 
-    fn apply(&self, section: Section) {
+    fn apply(&self, request: Request) {
+        #[cfg(not(windows))]
+        if let Request::Music(on) = request {
+            return self.play_music(on);
+        }
         if self.state.borrow().busy {
+            self.notify(wait());
             return;
         }
+        let message = |()| {
+            tr(
+                "The keyboard accepted the settings.",
+                "Клавиатура приняла настройки.",
+            )
+            .to_owned()
+        };
         self.start(
             tr("Writing the settings…", "Записываю настройки…"),
             move || {
-                Work::Write(
-                    store::apply(&section)
-                        .map(|()| {
-                            tr(
-                                "The keyboard accepted the settings.",
-                                "Клавиатура приняла настройки.",
-                            )
-                            .into()
-                        })
-                        .map_err(|error| error.to_string()),
-                )
+                let (result, all) = match request {
+                    Request::Section(section) => (store::apply(&section), false),
+                    Request::Profile(name) => (store::apply_profile(&name), true),
+                    Request::Defaults => (store::apply_defaults(), true),
+                    #[cfg(not(windows))]
+                    Request::Music(_) => unreachable!("handled above"),
+                };
+                let result = result.map(message).map_err(|error| error.to_string());
+                if all {
+                    Work::Replace(result)
+                } else {
+                    Work::Write(result)
+                }
             },
         );
     }
@@ -260,12 +471,14 @@ impl Editor {
     }
 
     fn complete(&self, work: Work) {
-        if let Work::Progress(done) = work {
-            self.progress.set_fraction(done);
-            return;
+        match work {
+            Work::Progress(done) => return self.progress.set_fraction(done),
+            Work::Battery(charge) => return self.show_battery(charge),
+            _ => {}
         }
         self.state.borrow_mut().busy = false;
         self.progress.set_visible(false);
+        self.music.set_active(false);
         match work {
             Work::Open(name, Ok(document)) => {
                 let gif = document.frames.len() > 1;
@@ -288,6 +501,7 @@ impl Editor {
                 self.zoom.set_value(1.0);
                 self.speed.set_value(1.0);
                 self.fit.set_active_name(Some("cover"));
+                self.text.set_text("");
                 self.animation.set_visible(gif);
                 self.slots.set_visible(!gif);
                 self.show_playing(true);
@@ -300,11 +514,16 @@ impl Editor {
                 self.screen.set_visible_child_name("edit");
                 self.render();
             }
-            Work::Open(_, Err(error)) | Work::Write(Err(error)) => self.fail(&error),
-            Work::Write(Ok(message)) => self.notify(&message),
-            Work::Progress(_) => {}
+            Work::Open(_, Err(error)) | Work::Write(Err(error)) | Work::Replace(Err(error)) => {
+                self.fail(&error);
+            }
+            Work::Write(Ok(message)) | Work::Replace(Ok(message)) => self.notify(&message),
+            Work::Progress(_) | Work::Battery(_) => {}
         }
         self.controls();
+        if self.closing.get() {
+            self.window.close();
+        }
     }
 
     fn tick(&self) {
@@ -487,6 +706,36 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     picture.add(&slots);
     editing.append(&picture);
 
+    let text = adw::EntryRow::builder()
+        .title(tr("Text over the picture", "Текст поверх картинки"))
+        .build();
+    let (color_row, text_color) = pages::color_row(tr("Text colour", "Цвет текста"), [255; 3]);
+    let (size_row, text_size) = slider(tr("Text size", "Размер текста"), 10.0, 60.0, 1.0);
+    text_size.set_value(24.0);
+    let text_place = adw::ComboRow::builder()
+        .title(tr("Text position", "Место текста"))
+        .model(&gtk::StringList::new(&[
+            tr("Top", "Сверху"),
+            tr("Middle", "Посередине"),
+            tr("Bottom", "Снизу"),
+        ]))
+        .selected(2)
+        .build();
+    let caption = adw::PreferencesGroup::new();
+    caption.add(&text);
+    for row in [
+        color_row.upcast_ref(),
+        size_row.upcast_ref(),
+        text_place.upcast_ref(),
+    ] {
+        let row: &gtk::Widget = row;
+        caption.add(row);
+        text.bind_property("text-length", row, "visible")
+            .sync_create()
+            .build();
+    }
+    editing.append(&caption);
+
     let animation = adw::PreferencesGroup::builder()
         .title(tr("Animation", "Анимация"))
         .build();
@@ -506,6 +755,11 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     }
     animation.add(&speed_row);
     animation.add(&playback);
+    let export = gtk::Button::builder()
+        .label(tr("Save as GIF", "Сохранить GIF"))
+        .valign(gtk::Align::Center)
+        .build();
+    animation.set_header_suffix(Some(&export));
     editing.append(&animation);
     let save = gtk::Button::builder()
         .label(tr("Write to the screen", "Записать на экранчик"))
@@ -540,18 +794,29 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     // The pages are built before the editor that carries out their requests.
     let current: Rc<RefCell<Weak<Editor>>> = Rc::default();
     let target = current.clone();
-    let submit: Submit = Rc::new(move |section| {
+    let submit: Submit = Rc::new(move |request| {
         if let Some(editor) = target.borrow().upgrade() {
-            editor.apply(section);
+            editor.apply(request);
         }
     });
     let loaded = store::load();
     let load_error = loaded.as_ref().err().map(ToString::to_string);
     let saved = loaded.unwrap_or_default();
     let clock = gtk::Button::with_label(tr("Set", "Синхронизировать"));
-    let lighting = pages::lighting(saved.light, saved.colors, submit.clone());
-    let keymap = pages::keymap(saved.actions, submit.clone());
-    let settings = pages::settings(saved.settings, &clock, submit);
+    let music = adw::SwitchRow::builder()
+        .title(tr("Follow the music", "Подсветка под музыку"))
+        .subtitle(tr(
+            "While it is on, the keys show the sound of the computer. Works over the cable",
+            "Пока включено, клавиши показывают звук компьютера. Работает по кабелю",
+        ))
+        .build();
+    #[cfg(not(windows))]
+    music.connect_active_notify(glib::clone!(
+        #[strong]
+        submit,
+        move |music| submit(Request::Music(music.is_active()))
+    ));
+    let pages: [adw::Bin; 4] = Default::default();
 
     let stack = adw::ViewStack::new();
     stack.add_titled_with_icon(
@@ -560,29 +825,25 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         tr("Screen", "Экранчик"),
         "image-x-generic-symbolic",
     );
-    let mut writers = vec![clock.clone()];
-    for (Page { widget, apply }, name, title, icon) in [
+    for (page, (name, title, icon)) in pages.iter().zip([
         (
-            lighting,
             "lighting",
             tr("Lighting", "Подсветка"),
             "weather-clear-symbolic",
         ),
+        ("keys", tr("Keys", "Клавиши"), "input-keyboard-symbolic"),
         (
-            keymap,
-            "keys",
-            tr("Keys", "Клавиши"),
-            "input-keyboard-symbolic",
+            "macros",
+            tr("Macros", "Макросы"),
+            "media-playlist-repeat-symbolic",
         ),
         (
-            settings,
             "settings",
             tr("Settings", "Настройки"),
             "emblem-system-symbolic",
         ),
-    ] {
-        stack.add_titled_with_icon(&widget, Some(name), title, icon);
-        writers.push(apply);
+    ]) {
+        stack.add_titled_with_icon(page, Some(name), title, icon);
     }
 
     let switcher = adw::ViewSwitcher::builder()
@@ -590,6 +851,13 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .policy(adw::ViewSwitcherPolicy::Wide)
         .build();
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+    let battery = gtk::Label::builder()
+        .css_classes(["numeric"])
+        .tooltip_text(tr("Battery charge", "Заряд батареи"))
+        .margin_start(6)
+        .visible(false)
+        .build();
+    header.pack_start(&battery);
     let banner = adw::Banner::new("");
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
@@ -630,7 +898,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
 
     let editor = Rc::new(Editor {
         state: RefCell::new(State::default()),
-        connected: Cell::new(false),
+        link: Cell::new(None),
         tx,
         window: window.clone(),
         toasts,
@@ -641,7 +909,18 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         editing,
         open: [open, replace],
         save,
-        writers,
+        writers: RefCell::default(),
+        pages,
+        battery,
+        asked: Cell::new(None),
+        music,
+        #[cfg(not(windows))]
+        stop_music: RefCell::default(),
+        closing: Cell::new(false),
+        text,
+        text_color,
+        text_size,
+        text_place,
         fit,
         zoom,
         animation,
@@ -652,6 +931,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         file,
     });
     *current.borrow_mut() = Rc::downgrade(&editor);
+    editor.show_pages(saved, &clock, &submit);
     editor.check_connection();
     editor.controls();
     for button in &editor.open {
@@ -672,6 +952,29 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     editor.screen.add_controller(target);
     click(&editor.save, &editor, |editor| editor.save());
     click(&clock, &editor, |editor| editor.clock());
+    click(&export, &editor, |editor| editor.export());
+    let weak = Rc::downgrade(&editor);
+    let draw = move || {
+        if let Some(editor) = weak.upgrade() {
+            editor.draw_text();
+        }
+    };
+    editor.text.connect_changed(glib::clone!(
+        #[strong]
+        draw,
+        move |_| draw()
+    ));
+    editor.text_color.connect_rgba_notify(glib::clone!(
+        #[strong]
+        draw,
+        move |_| draw()
+    ));
+    editor.text_size.connect_value_changed(glib::clone!(
+        #[strong]
+        draw,
+        move |_| draw()
+    ));
+    editor.text_place.connect_selected_notify(move |_| draw());
     click(&rotate, &editor, |editor| {
         let mut state = editor.state.borrow_mut();
         state.view.turns = (state.view.turns + 1) % 4;
@@ -780,6 +1083,11 @@ fn build(app: &adw::Application) -> Rc<Editor> {
             return glib::ControlFlow::Break;
         };
         while let Ok(work) = rx.try_recv() {
+            let replace = matches!(work, Work::Replace(_));
+            if replace {
+                // A failure halfway leaves a part of the new settings.
+                editor.show_pages(store::load().unwrap_or_default(), &clock, &submit);
+            }
             editor.complete(work);
         }
         editor.tick();
@@ -803,6 +1111,12 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     let owner = editor.clone();
     window.connect_close_request(move |_| {
         if owner.state.borrow().busy {
+            #[cfg(not(windows))]
+            if owner.music.is_active() {
+                owner.closing.set(true);
+                owner.play_music(false);
+                return glib::Propagation::Stop;
+            }
             owner.notify(wait());
             glib::Propagation::Stop
         } else {

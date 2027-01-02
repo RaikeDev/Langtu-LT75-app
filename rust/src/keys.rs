@@ -1,4 +1,5 @@
 use crate::lang::tr;
+use crate::macros;
 
 /// One key of the ANSI layout. Positions and widths are in quarters of a normal key.
 pub struct Key {
@@ -29,9 +30,23 @@ impl Key {
             self.label
         }
     }
+
+    pub fn fixed_with_fn(&self) -> bool {
+        FIXED_WITH_FN.contains(&self.code)
+    }
 }
 
 pub const FN: u8 = 0xaf;
+/// Keys whose Fn combinations belong to the firmware and cannot be replaced.
+const FIXED_WITH_FN: [u8; 29] = [
+    0x29, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x4c, 0x2d, 0x2e,
+    0x2b, 0x14, 0x1a, 0x08, 0x15, 0x31, 0x4b, 0x1b, 0x52, 0x4e, 0xe3, FN, 0x51,
+];
+/// The first byte of a key entry that plays a macro. Then follow its index, mode and count.
+pub const MACRO: u8 = 6;
+pub const PLAY_ONCE: u8 = 0;
+pub const PLAY_TIMES: u8 = 1;
+pub const PLAY_TOGGLE: u8 = 2;
 pub const KEYS: [Key; 80] = [
     key("Esc", 0x29, 1, 0, 0, 4),
     key("F1", 0x3a, 2, 0, 5, 4),
@@ -117,12 +132,12 @@ pub const KEYS: [Key; 80] = [
 
 /// What a key does: the bytes the keyboard stores, or nothing for the original function.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Action(pub Option<[u8; 3]>);
+pub struct Action(pub Option<[u8; 4]>);
 
-fn keystroke(code: u8) -> [u8; 3] {
+fn keystroke(code: u8) -> [u8; 4] {
     match code {
-        0xe0..=0xe7 => [2, 1 << (code - 0xe0), 0],
-        _ => [2, 0, code],
+        0xe0..=0xe7 => [2, 1 << (code - 0xe0), 0, 0],
+        _ => [2, 0, code, 0],
     }
 }
 
@@ -130,14 +145,22 @@ impl Action {
     pub fn entry(self, key: &Key) -> [u8; 4] {
         // Remapping Fn would leave its layer out of reach.
         let action = self.0.filter(|_| key.code != FN);
-        let [kind, first, second] = action.unwrap_or_else(|| keystroke(key.code));
-        [kind, first, second, 0]
+        action.unwrap_or_else(|| keystroke(key.code))
+    }
+
+    /// The Fn layer entry. Zeros leave the function built into the keyboard.
+    pub fn fn_entry(self, key: &Key) -> [u8; 4] {
+        if key.fixed_with_fn() {
+            [0; 4]
+        } else {
+            self.entry(key)
+        }
     }
 
     /// Adds the modifiers to a plain keystroke.
     pub fn with_modifiers(self, modifiers: u8) -> Self {
         match self.0 {
-            Some([2, own, code]) => Self(Some([2, own | modifiers, code])),
+            Some([2, own, code, _]) => Self(Some([2, own | modifiers, code, 0])),
             _ => self,
         }
     }
@@ -145,19 +168,32 @@ impl Action {
     /// Splits off the modifiers of a combination.
     pub fn split(self) -> (Self, u8) {
         match self.0 {
-            Some([2, modifiers, code]) if code != 0 => (Self(Some([2, 0, code])), modifiers),
+            Some([2, modifiers, code, _]) if code != 0 => (Self(Some([2, 0, code, 0])), modifiers),
             _ => (self, 0),
         }
     }
 
     /// Accepts only the actions this program can produce.
-    pub fn from_bytes(bytes: [u8; 3]) -> Option<Self> {
+    pub fn from_bytes(bytes: [u8; 4]) -> Option<Self> {
         let action = Self(Some(bytes));
-        let (plain, _) = action.split();
+        let plain = match bytes {
+            [MACRO, _, PLAY_ONCE | PLAY_TOGGLE, 0] | [MACRO, _, PLAY_TIMES, 1..=u8::MAX] => {
+                action.macro_choice()
+            }
+            _ => action.split().0,
+        };
         choices()
             .iter()
             .any(|(_, choice)| *choice == plain)
             .then_some(action)
+    }
+
+    /// The entry of `choices` for a macro with any way of playing it.
+    pub fn macro_choice(self) -> Self {
+        match self.0 {
+            Some([MACRO, index, ..]) => Self(Some([MACRO, index, PLAY_ONCE, 0])),
+            _ => self,
+        }
     }
 }
 
@@ -208,9 +244,15 @@ pub fn choices() -> Vec<(String, Action)> {
         tr("Same as on the key", "Как на клавише").to_owned(),
         Action(None),
     )];
-    let named = NAMED
-        .map(|(english, russian, bytes)| (tr(english, russian).to_owned(), Action(Some(bytes))));
+    let named = NAMED.map(|(english, russian, [kind, first, second])| {
+        let action = Action(Some([kind, first, second, 0]));
+        (tr(english, russian).to_owned(), action)
+    });
     choices.extend(named);
+    choices.extend((0..macros::COUNT as u8).map(|index| {
+        let action = Action(Some([MACRO, index, PLAY_ONCE, 0]));
+        (macros::name(index.into()), action)
+    }));
     choices.extend(KEYS.iter().filter(|key| key.code != FN).map(|key| {
         let side = match key.code {
             0xe0..=0xe3 => tr("Left ", "Левый "),
@@ -247,17 +289,30 @@ mod tests {
         let find = |code| KEYS.iter().find(|key| key.code == code).unwrap();
         assert_eq!(Action(None).entry(find(0x04)), [2, 0, 4, 0]);
         assert_eq!(Action(None).entry(find(0xe5)), [2, 0x20, 0, 0]);
-        let mute = Action(Some([3, 0xe2, 0]));
+        let mute = Action(Some([3, 0xe2, 0, 0]));
         assert_eq!(mute.entry(find(0x04)), [3, 0xe2, 0, 0]);
         assert_eq!(mute.entry(find(FN)), [2, 0, FN, 0]);
+        assert_eq!(mute.fn_entry(find(0x04)), [3, 0xe2, 0, 0]);
+        assert_eq!(mute.fn_entry(find(0x29)), [0; 4]);
+        assert_eq!(KEYS.iter().filter(|key| key.fixed_with_fn()).count(), 29);
     }
 
     #[test]
     fn combinations_are_split_back() {
-        let copy = Action(Some([2, 0, 6])).with_modifiers(1);
-        assert_eq!(copy, Action(Some([2, 1, 6])));
-        assert_eq!(copy.split(), (Action(Some([2, 0, 6])), 1));
-        assert_eq!(Action::from_bytes([2, 1, 6]), Some(copy));
-        assert_eq!(Action::from_bytes([6, 0, 1]), None);
+        let copy = Action(Some([2, 0, 6, 0])).with_modifiers(1);
+        assert_eq!(copy, Action(Some([2, 1, 6, 0])));
+        assert_eq!(copy.split(), (Action(Some([2, 0, 6, 0])), 1));
+        assert_eq!(Action::from_bytes([2, 1, 6, 0]), Some(copy));
+        assert_eq!(Action::from_bytes([7, 0, 1, 0]), None);
+    }
+
+    #[test]
+    fn only_valid_macro_entries_are_accepted() {
+        for valid in [[6, 0, 0, 0], [6, 9, 1, 255], [6, 3, 2, 0]] {
+            assert_eq!(Action::from_bytes(valid), Some(Action(Some(valid))));
+        }
+        for invalid in [[6, 10, 0, 0], [6, 0, 1, 0], [6, 0, 2, 5], [6, 0, 3, 0]] {
+            assert_eq!(Action::from_bytes(invalid), None);
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::keyboard::{self, Palette};
-use crate::keys::{self, Action, FN, KEYS};
+use crate::keys::{self, Action, FN, KEYS, MACRO, PLAY_ONCE, PLAY_TIMES, PLAY_TOGGLE};
 use crate::lang::{tr, trf};
 use crate::store::{self, Actions, Colors, Section};
 use crate::usb::{self, EFFECTS, Light, Motion, PER_KEY, Settings};
@@ -14,7 +14,17 @@ pub struct Page {
     pub apply: gtk::Button,
 }
 
-pub type Submit = Rc<dyn Fn(Section)>;
+/// What the pages ask the window to do.
+#[allow(clippy::large_enum_variant)]
+pub enum Request {
+    Section(Section),
+    Profile(String),
+    Defaults,
+    #[cfg(not(windows))]
+    Music(bool),
+}
+
+pub type Submit = Rc<dyn Fn(Request)>;
 
 pub fn slider(title: &str, min: f64, max: f64, step: f64) -> (adw::ActionRow, gtk::Scale) {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
@@ -28,14 +38,14 @@ pub fn slider(title: &str, min: f64, max: f64, step: f64) -> (adw::ActionRow, gt
     (row, scale)
 }
 
-fn button(label: &str) -> gtk::Button {
+pub fn button(label: &str) -> gtk::Button {
     gtk::Button::builder()
         .label(label)
         .valign(gtk::Align::Center)
         .build()
 }
 
-fn page(groups: &[&adw::PreferencesGroup]) -> Page {
+pub fn page(groups: &[&adw::PreferencesGroup]) -> Page {
     let apply = gtk::Button::builder()
         .label(tr("Write to the keyboard", "Записать в клавиатуру"))
         .halign(gtk::Align::Center)
@@ -66,7 +76,7 @@ fn page(groups: &[&adw::PreferencesGroup]) -> Page {
     Page { widget, apply }
 }
 
-fn color_row(title: &str, [r, g, b]: [u8; 3]) -> (adw::ActionRow, gtk::ColorDialogButton) {
+pub fn color_row(title: &str, [r, g, b]: [u8; 3]) -> (adw::ActionRow, gtk::ColorDialogButton) {
     let dialog = gtk::ColorDialog::builder().with_alpha(false).build();
     let button = gtk::ColorDialogButton::new(Some(dialog));
     button.set_valign(gtk::Align::Center);
@@ -85,7 +95,7 @@ fn rgb(button: &gtk::ColorDialogButton) -> [u8; 3] {
     [color.red(), color.green(), color.blue()].map(|channel| (channel * 255.0).round() as u8)
 }
 
-pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
+pub fn lighting(light: Light, colors: Colors, music: &adw::SwitchRow, submit: Submit) -> Page {
     let names = EFFECTS
         .each_ref()
         .map(|effect| tr(effect.english, effect.russian));
@@ -178,7 +188,16 @@ pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
         }
     ));
 
+    let sound = adw::PreferencesGroup::new();
+    sound.add(music);
+    // shortcut: no sound recording on Windows yet, add it together with a way to test it there.
+    sound.set_visible(cfg!(not(windows)));
+
     let page = page(&[&group, &painting]);
+    // Below the button, which does not apply to the music.
+    if let Some(content) = page.apply.parent().and_downcast::<gtk::Box>() {
+        content.append(&sound);
+    }
     let refresh = glib::clone!(
         #[weak]
         effect,
@@ -231,7 +250,7 @@ pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
     rainbow.connect_active_notify(move |_| refresh());
     page.apply.connect_clicked(move |_| {
         let mode = EFFECTS[effect.selected() as usize].mode;
-        submit(if mode == PER_KEY {
+        submit(Request::Section(if mode == PER_KEY {
             Section::Colors(*colors.borrow())
         } else {
             Section::Light(Light {
@@ -242,15 +261,19 @@ pub fn lighting(light: Light, colors: Colors, submit: Submit) -> Page {
                 speed: speed.value() as u8,
                 reverse: direction.is_visible() && direction.selected() == 1,
             })
-        });
+        }));
     });
     page
 }
 
 const MODIFIERS: [(&str, u8); 4] = [("Ctrl", 1), ("Shift", 2), ("Alt", 4), ("Win", 8)];
 
-pub fn keymap(actions: Actions, submit: Submit) -> Page {
-    let actions = Rc::new(RefCell::new(actions));
+/// The ways to play a macro, in the order of their numbers in the keyboard.
+const PLAYING: [u8; 3] = [PLAY_ONCE, PLAY_TIMES, PLAY_TOGGLE];
+
+pub fn keymap(main: Actions, with_fn: Actions, submit: Submit) -> Page {
+    let layers = Rc::new(RefCell::new([main, with_fn]));
+    let layer = Rc::new(Cell::new(0));
     let selected = Rc::new(Cell::new(0));
     // Set while the rows are being filled, so that they do not edit the key they show.
     let filling = Rc::new(Cell::new(false));
@@ -261,10 +284,14 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
         .map(|key| gtk::ToggleButton::with_label(key.name()));
     for (key, button) in KEYS.iter().zip(&buttons) {
         if key.code == FN {
-            button.set_sensitive(false);
             button.set_tooltip_text(Some(tr(
                 "The Fn key cannot be remapped",
                 "Клавишу Fn переназначить нельзя",
+            )));
+        } else if key.fixed_with_fn() {
+            button.set_tooltip_text(Some(tr(
+                "The Fn combination of this key is built into the keyboard",
+                "Сочетание этой клавиши с Fn встроено в клавиатуру",
             )));
         }
     }
@@ -272,16 +299,26 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
         button.set_group(Some(&buttons[0]));
     }
     let map = adw::PreferencesGroup::builder()
-        .title(tr("Main layer", "Основной слой"))
+        .title(tr("Assignments", "Назначения"))
         .description(tr(
-            "Writing replaces the assignments of all keys, including those made in another \
-                 program. Fn combinations stay the same.",
-            "Запись заменяет назначения всех клавиш, в том числе сделанные в другой программе. \
-                 Сочетания с Fn не меняются.",
+            "Writing replaces the whole chosen layer, including assignments made in another \
+                 program. The other layer stays the same.",
+            "Запись заменяет весь выбранный слой, в том числе сделанное в другой программе. \
+                 Второй слой не меняется.",
         ))
         .build();
     let reset = button(tr("Restore defaults", "Вернуть исходные"));
+    let layer_choice = adw::ToggleGroup::builder()
+        .halign(gtk::Align::Center)
+        .build();
+    for (name, label) in [
+        ("main", tr("Main layer", "Основной слой")),
+        ("fn", tr("With the Fn key", "С клавишей Fn")),
+    ] {
+        layer_choice.add(adw::Toggle::builder().name(name).label(label).build());
+    }
     map.set_header_suffix(Some(&reset));
+    map.add(&layer_choice);
     map.add(&keyboard::layout(&buttons));
 
     let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -311,12 +348,26 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
     let assignment = adw::PreferencesGroup::new();
     assignment.add(&action);
     assignment.add(&modifiers);
+    let playing = adw::ComboRow::builder()
+        .title(tr("Play", "Воспроизводить"))
+        .model(&gtk::StringList::new(&[
+            tr("Once", "Один раз"),
+            tr("Several times", "Несколько раз"),
+            tr("Until the next press", "До повторного нажатия"),
+        ]))
+        .build();
+    let times = adw::SpinRow::with_range(1.0, 255.0, 1.0);
+    times.set_title(tr("Number of times", "Сколько раз"));
+    assignment.add(&playing);
+    assignment.add(&times);
 
     let page = page(&[&map, &assignment]);
     let choices = Rc::new(choices);
     let show = Rc::new(glib::clone!(
         #[strong]
-        actions,
+        layers,
+        #[strong]
+        layer,
         #[strong]
         selected,
         #[strong]
@@ -332,10 +383,15 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
         #[weak]
         modifiers,
         #[weak]
+        playing,
+        #[weak]
+        times,
+        #[weak]
         assignment,
         move || {
-            let actions = actions.borrow();
-            for (button, action) in buttons.iter().zip(actions.iter()) {
+            let actions = layers.borrow()[layer.get()];
+            for ((button, action), key) in buttons.iter().zip(&actions).zip(&KEYS) {
+                button.set_sensitive(key.code != FN && !(layer.get() == 1 && key.fixed_with_fn()));
                 if action.0.is_some() {
                     button.add_css_class("changed");
                 } else {
@@ -343,24 +399,37 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
                 }
             }
             let (plain, mask) = actions[selected.get()].split();
-            let position = choices.iter().position(|choice| *choice == plain);
+            let choice = plain.macro_choice();
+            let position = choices.iter().position(|other| *other == choice);
             filling.set(true);
             assignment.set_title(&glib::markup_escape_text(&trf!(
-                "Key {}",
-                "Клавиша {}",
+                "Key {}{}",
+                "Клавиша {}{}",
+                if layer.get() == 1 { "Fn + " } else { "" },
                 KEYS[selected.get()].name()
             )));
             action.set_selected(position.unwrap_or(0) as u32);
             for (toggle, (_, bit)) in toggles.iter().zip(MODIFIERS) {
                 toggle.set_active(mask & bit != 0);
             }
-            modifiers.set_visible(matches!(plain.0, Some([2, 0, code]) if code != 0));
+            modifiers.set_visible(matches!(plain.0, Some([2, 0, code, _]) if code != 0));
+            let (mode, count) = match plain.0 {
+                Some([MACRO, _, mode, count]) => (Some(mode), count),
+                _ => (None, 0),
+            };
+            let position = PLAYING.iter().position(|other| Some(*other) == mode);
+            playing.set_selected(position.unwrap_or(0) as u32);
+            playing.set_visible(mode.is_some());
+            times.set_value(f64::from(count.max(1)));
+            times.set_visible(mode == Some(PLAY_TIMES));
             filling.set(false);
         }
     ));
     let edit = Rc::new(glib::clone!(
         #[strong]
-        actions,
+        layers,
+        #[strong]
+        layer,
         #[strong]
         selected,
         #[strong]
@@ -371,6 +440,10 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
         toggles,
         #[weak]
         action,
+        #[weak]
+        playing,
+        #[weak]
+        times,
         move || {
             if filling.get() {
                 return;
@@ -384,11 +457,18 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
                 .zip(MODIFIERS)
                 .filter(|(toggle, _)| toggle.is_active())
                 .fold(0, |mask, (_, (_, bit))| mask | bit);
-            let combined = matches!(plain.0, Some([2, 0, code]) if code != 0);
-            actions.borrow_mut()[selected.get()] = if combined {
-                plain.with_modifiers(mask)
-            } else {
-                plain
+            layers.borrow_mut()[layer.get()][selected.get()] = match plain.0 {
+                Some([2, 0, code, _]) if code != 0 => plain.with_modifiers(mask),
+                Some([MACRO, index, ..]) => {
+                    let mode = PLAYING[playing.selected() as usize];
+                    let count = if mode == PLAY_TIMES {
+                        times.value() as u8
+                    } else {
+                        0
+                    };
+                    Action(Some([MACRO, index, mode, count]))
+                }
+                _ => plain,
             };
             show();
         }
@@ -413,6 +493,37 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
         edit,
         move |_| edit()
     ));
+    playing.connect_selected_notify(glib::clone!(
+        #[strong]
+        edit,
+        move |_| edit()
+    ));
+    times.connect_value_notify(glib::clone!(
+        #[strong]
+        edit,
+        move |_| edit()
+    ));
+    layer_choice.connect_active_name_notify(glib::clone!(
+        #[strong]
+        layer,
+        #[strong]
+        selected,
+        #[strong]
+        show,
+        #[strong]
+        buttons,
+        move |choice| {
+            layer.set(usize::from(choice.active_name().as_deref() == Some("fn")));
+            if layer.get() == 1 && KEYS[selected.get()].fixed_with_fn() {
+                let free = KEYS
+                    .iter()
+                    .position(|key| !key.fixed_with_fn())
+                    .unwrap_or(0);
+                buttons[free].set_active(true);
+            }
+            show();
+        }
+    ));
     for toggle in &toggles {
         toggle.connect_toggled(glib::clone!(
             #[strong]
@@ -422,15 +533,171 @@ pub fn keymap(actions: Actions, submit: Submit) -> Page {
     }
     reset.connect_clicked(glib::clone!(
         #[strong]
-        actions,
+        layers,
+        #[strong]
+        layer,
         move |_| {
-            *actions.borrow_mut() = [Action(None); KEYS.len()];
+            layers.borrow_mut()[layer.get()] = [Action(None); KEYS.len()];
             show();
         }
     ));
-    page.apply
-        .connect_clicked(move |_| submit(Section::Actions(*actions.borrow())));
+    page.apply.connect_clicked(move |_| {
+        let actions = layers.borrow()[layer.get()];
+        submit(Request::Section(if layer.get() == 1 {
+            Section::FnActions(actions)
+        } else {
+            Section::Actions(actions)
+        }));
+    });
     page
+}
+
+fn confirm(
+    parent: &impl IsA<gtk::Widget>,
+    heading: &str,
+    body: &str,
+    action: &str,
+    handler: impl FnOnce() + 'static,
+) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+    dialog.add_response("cancel", tr("Cancel", "Отмена"));
+    dialog.add_response("confirm", action);
+    dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+    dialog.choose(
+        Some(parent),
+        None::<&gtk::gio::Cancellable>,
+        move |answer| {
+            if answer == "confirm" {
+                handler();
+            }
+        },
+    );
+}
+
+/// Fills the list of saved profiles.
+fn show_profiles(list: &gtk::ListBox, submit: &Submit) {
+    list.remove_all();
+    let names = store::profiles().unwrap_or_default();
+    list.set_visible(!names.is_empty());
+    for name in names {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(&name)
+            .build();
+        let apply = button(tr("Write", "Записать"));
+        apply.connect_clicked(glib::clone!(
+            #[strong]
+            submit,
+            #[strong]
+            name,
+            move |_| submit(Request::Profile(name.clone()))
+        ));
+        let delete = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text(tr("Delete the profile", "Удалить профиль"))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        delete.connect_clicked(glib::clone!(
+            #[strong]
+            submit,
+            #[weak]
+            list,
+            #[weak]
+            row,
+            move |button| {
+                let name = name.clone();
+                let submit = submit.clone();
+                confirm(
+                    button,
+                    tr("Delete the profile?", "Удалить профиль?"),
+                    &name.clone(),
+                    tr("Delete", "Удалить"),
+                    move || match store::delete_profile(&name) {
+                        Ok(()) => show_profiles(&list, &submit),
+                        Err(error) => row.set_subtitle(&error.to_string()),
+                    },
+                );
+            }
+        ));
+        row.add_suffix(&apply);
+        row.add_suffix(&delete);
+        list.append(&row);
+    }
+}
+
+fn profiles(submit: &Submit) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("Profiles", "Профили"))
+        .description(tr(
+            "A profile keeps the lighting, keys, macros and settings last written to the keyboard.",
+            "Профиль хранит подсветку, клавиши, макросы и настройки, записанные в клавиатуру последними.",
+        ))
+        .build();
+    let reset = button(tr(
+        "Restore default settings",
+        "Вернуть стандартные настройки",
+    ));
+    reset.connect_clicked(glib::clone!(
+        #[strong]
+        submit,
+        move |button| {
+            let submit = submit.clone();
+            confirm(
+                button,
+                tr("Restore default settings?", "Вернуть стандартные настройки?"),
+                tr(
+                    "The lighting, assignments on both layers, macros and settings will be replaced. Pictures on the screen and saved profiles stay.",
+                    "Подсветка, назначения на обоих слоях, макросы и настройки заменятся стандартными. Картинки на экранчике и сохранённые профили останутся.",
+                ),
+                tr("Restore", "Вернуть"),
+                move || submit(Request::Defaults),
+            );
+        }
+    ));
+    group.set_header_suffix(Some(&reset));
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .margin_bottom(12)
+        .build();
+    show_profiles(&list, submit);
+    let name = adw::EntryRow::builder()
+        .title(tr("Save as a profile", "Сохранить как профиль"))
+        .show_apply_button(true)
+        .build();
+    name.connect_apply(glib::clone!(
+        #[strong]
+        submit,
+        #[weak]
+        list,
+        move |row| {
+            let name = row.text().trim().to_owned();
+            if name.is_empty() {
+                return;
+            }
+            match store::save_profile(&name) {
+                Ok(()) => {
+                    row.set_text("");
+                    row.remove_css_class("error");
+                    row.set_tooltip_text(None);
+                    show_profiles(&list, &submit);
+                }
+                Err(error) => {
+                    row.add_css_class("error");
+                    row.set_tooltip_text(Some(&error.to_string()));
+                }
+            }
+        }
+    ));
+    let entry = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    entry.append(&name);
+    group.add(&list);
+    group.add(&entry);
+    group
 }
 
 pub fn settings(settings: Settings, clock: &gtk::Button, submit: Submit) -> Page {
@@ -522,15 +789,16 @@ pub fn settings(settings: Settings, clock: &gtk::Button, submit: Submit) -> Page
     block.add(&alt_tab);
     block.add(&alt_f4);
 
-    let page = page(&[&time, &program, &work, &block]);
+    let profiles = profiles(&submit);
+    let page = page(&[&profiles, &time, &program, &work, &block]);
     page.apply.connect_clicked(move |_| {
-        submit(Section::Settings(usb::Settings {
+        submit(Request::Section(Section::Settings(usb::Settings {
             sleep: sleep.selected() as u8,
             response: response.value() as u8,
             block_alt_tab: alt_tab.is_active(),
             block_alt_f4: alt_f4.is_active(),
             block_win: win.is_active(),
-        }));
+        })));
     });
     page
 }
