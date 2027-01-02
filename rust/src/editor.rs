@@ -80,7 +80,9 @@ struct Editor {
     save: gtk::Button,
     writers: RefCell<Vec<gtk::Button>>,
     pages: [adw::Bin; 4],
-    battery: gtk::Label,
+    /// How the keyboard is connected and its charge.
+    status: gtk::Label,
+    charge: Cell<Option<u8>>,
     asked: Cell<Option<Instant>>,
     music: adw::SwitchRow,
     #[cfg(not(windows))]
@@ -152,7 +154,9 @@ impl Editor {
         }
         let link = found.ok();
         if self.link.replace(link) != link {
+            self.charge.set(None);
             self.controls();
+            self.show_status();
         }
         self.check_battery();
     }
@@ -160,7 +164,6 @@ impl Editor {
     /// The vendor program asks every 15 seconds too.
     fn check_battery(&self) {
         if self.link.get() != Some(usb::Link::Radio) {
-            self.battery.set_visible(false);
             self.asked.set(None);
             return;
         }
@@ -177,10 +180,42 @@ impl Editor {
 
     fn show_battery(&self, charge: Option<u8>) {
         // A sleeping keyboard does not answer. Its last known charge stays visible.
-        if let Some(charge) = charge {
-            self.battery.set_text(&format!("{charge} %"));
-            self.battery.set_visible(true);
+        if charge.is_some() {
+            self.charge.set(charge);
+            self.show_status();
         }
+    }
+
+    fn show_status(&self) {
+        let (text, hint) = match (self.link.get(), self.charge.get()) {
+            (None, _) => (String::new(), String::new()),
+            (Some(usb::Link::Cable), _) => (
+                tr("Cable", "Кабель").into(),
+                tr(
+                    "Connected with a cable. The keyboard reports its charge only over 2.4 GHz",
+                    "Подключена кабелем. Заряд клавиатура сообщает только по 2,4 ГГц",
+                )
+                .into(),
+            ),
+            (Some(usb::Link::Radio), None) => (
+                tr("2.4 GHz", "2,4 ГГц").into(),
+                tr(
+                    "Connected over 2.4 GHz. The charge is not known yet",
+                    "Подключена по 2,4 ГГц. Заряд пока неизвестен",
+                )
+                .into(),
+            ),
+            (Some(usb::Link::Radio), Some(charge)) => (
+                trf!("2.4 GHz · {charge}%", "2,4 ГГц · {charge} %"),
+                trf!(
+                    "Connected over 2.4 GHz. Battery: {charge}%",
+                    "Подключена по 2,4 ГГц. Заряд батареи: {charge} %"
+                ),
+            ),
+        };
+        self.status.set_visible(!text.is_empty());
+        self.status.set_text(&text);
+        self.status.set_tooltip_text(Some(&hint));
     }
 
     /// Creates the pages anew from the saved settings.
@@ -851,13 +886,12 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .policy(adw::ViewSwitcherPolicy::Wide)
         .build();
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
-    let battery = gtk::Label::builder()
+    let status = gtk::Label::builder()
         .css_classes(["numeric"])
-        .tooltip_text(tr("Battery charge", "Заряд батареи"))
         .margin_start(6)
         .visible(false)
         .build();
-    header.pack_start(&battery);
+    header.pack_start(&status);
     let banner = adw::Banner::new("");
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
@@ -911,7 +945,8 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         save,
         writers: RefCell::default(),
         pages,
-        battery,
+        status,
+        charge: Cell::new(None),
         asked: Cell::new(None),
         music,
         #[cfg(not(windows))]
