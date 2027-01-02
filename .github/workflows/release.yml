@@ -2,7 +2,7 @@ name: Сборка
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
   pull_request:
 
@@ -17,7 +17,7 @@ jobs:
     steps:
       - run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev pkg-config
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git libadwaita-1-dev libgtk-4-dev pkg-config rpm
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v7
@@ -43,18 +43,44 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          pacboy: gcc:p rust:p gtk4:p libadwaita:p librsvg:p pkgconf:p
+          pacboy: gcc:p rust:p gtk4:p libadwaita:p librsvg:p nsis:p pkgconf:p
       - run: cargo test --locked --manifest-path rust/Cargo.toml
       - run: bash packaging/windows.sh
+      - name: Install, start and remove
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist/*-setup.exe
+          Start-Process $setup /S -Wait
+          $folder = "$env:LOCALAPPDATA/Programs/langtu-screen"
+          $window = Start-Process "$folder/langtu-screen.exe" -PassThru
+          Start-Sleep 10
+          if ($window.HasExited) { throw "The installed program does not stay open" }
+          $window.Kill()
+          $window.WaitForExit()
+          Start-Process "$folder/uninstall.exe" "/S _?=$($folder.Replace('/', '\'))" -Wait
+          if (Test-Path "$folder/langtu-screen.exe") { throw "The program is not removed" }
       - uses: actions/upload-artifact@v7
         with:
           name: windows
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*.exe
           if-no-files-found: error
+
+  fedora:
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+      - run: dnf install -y ./*.rpm
+      - run: langtu-screen --help
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, fedora]
     runs-on: ubuntu-latest
     permissions:
       contents: write

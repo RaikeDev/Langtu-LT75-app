@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Builds dist/*-windows-x86_64.zip. Run in the MSYS2 UCRT64 shell.
+# Builds dist/*-windows-x86_64.zip and dist/*-windows-x86_64-setup.exe. Run in the MSYS2 UCRT64 shell.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,3 +36,6 @@ timeout 10 "$out/langtu-screen.exe" || code=$?
 cd dist
 rm -f "$name.zip"
 /c/Windows/System32/tar.exe -a -cf "$name.zip" "$name"
+"$MINGW_PREFIX/bin/makensis" -V2 -INPUTCHARSET UTF8 -DVERSION="$version" \
+    -DSOURCE="$(cygpath -w "$PWD/$name")" -DTARGET="$(cygpath -w "$PWD/$name-setup.exe")" \
+    "$(cygpath -w "$PWD/../packaging/windows.nsi")"

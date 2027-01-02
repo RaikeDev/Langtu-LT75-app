@@ -1,5 +1,5 @@
 #!/usr/bin/bash
-# Builds dist/*.tar.gz and, where dpkg-deb is available, dist/*.deb.
+# Builds dist/*.tar.gz and, where dpkg-deb and rpmbuild are available, dist/*.deb and dist/*.rpm.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,11 +15,36 @@ install -m755 rust/target/release/langtu-screen packaging/install.sh "$work/$nam
 install -m644 rust/71-langtu-lt75-access.rules rust/local.langtu.Display.desktop README.md README.en.md "$work/$name"
 tar -C "$work" --owner=0 --group=0 -czf "dist/$name.tar.gz" "$name"
 
-command -v dpkg-deb > /dev/null || exit 0
-root=$work/deb
+root=$work/root
 install -Dm755 rust/target/release/langtu-screen "$root/usr/bin/langtu-screen"
 install -Dm644 rust/71-langtu-lt75-access.rules "$root/usr/lib/udev/rules.d/71-langtu-lt75-access.rules"
 install -Dm644 rust/local.langtu.Display.desktop "$root/usr/share/applications/local.langtu.Display.desktop"
+
+if command -v rpmbuild > /dev/null; then
+    # rpmbuild finds the needed libraries itself.
+    cat > "$work/package.spec" <<END
+Name: langtu-screen
+Version: $version
+Release: 1
+Summary: Screen, lighting and key settings for the LANGTU LT75 Pro keyboard
+License: Unspecified
+%description
+%{summary}.
+%install
+cp -a "$root/." "%{buildroot}"
+%post
+udevadm control --reload || :
+%files
+/usr/bin/langtu-screen
+/usr/lib/udev/rules.d/71-langtu-lt75-access.rules
+/usr/share/applications/local.langtu.Display.desktop
+END
+    rpmbuild -bb --quiet --define "_topdir $work/rpm" --define "_rpmfilename $name.rpm" \
+        --define "_build_id_links none" --target x86_64 "$work/package.spec"
+    cp "$work/rpm/RPMS/$name.rpm" dist
+fi
+
+command -v dpkg-deb > /dev/null || exit 0
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<END
 Package: langtu-screen
