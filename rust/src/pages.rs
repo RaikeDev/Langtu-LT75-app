@@ -647,8 +647,8 @@ fn profiles(submit: &Submit) -> adw::PreferencesGroup {
                 button,
                 tr("Restore default settings?", "Вернуть стандартные настройки?"),
                 tr(
-                    "The lighting, assignments on both layers, macros and settings will be replaced. Pictures on the screen and saved profiles stay.",
-                    "Подсветка, назначения на обоих слоях, макросы и настройки заменятся стандартными. Картинки на экранчике и сохранённые профили останутся.",
+                    "The lighting, key colours, assignments of all keys and Fn combinations, macros, sleep, response time and blocked combinations will return to the defaults. Saved profiles stay. The factory pictures on the screen cannot be restored: the program does not have them.",
+                    "Стандартными станут подсветка, цвета клавиш, назначения всех клавиш и сочетаний с Fn, макросы, засыпание, задержка нажатия и блокировка сочетаний. Сохранённые профили останутся. Заводские картинки на экранчик вернуть нельзя: у программы их нет.",
                 ),
                 tr("Restore", "Вернуть"),
                 move || submit(Request::Defaults),
