@@ -14,6 +14,7 @@ mod macros;
 #[cfg(not(windows))]
 mod music;
 mod pages;
+mod status;
 mod store;
 mod usb;
 

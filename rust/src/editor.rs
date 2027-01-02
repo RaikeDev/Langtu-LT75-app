@@ -1,5 +1,6 @@
 use crate::lang::{tr, trf};
 use crate::pages::{self, Page, Request, Submit, slider};
+use crate::status::Status;
 use crate::store::{self, Saved};
 use crate::{TITLE, clock, image, keyboard, macro_page, upload_payload, usb};
 use adw::prelude::*;
@@ -80,8 +81,7 @@ struct Editor {
     save: gtk::Button,
     writers: RefCell<Vec<gtk::Button>>,
     pages: [adw::Bin; 4],
-    /// How the keyboard is connected and its charge.
-    status: gtk::Label,
+    status: Status,
     charge: Cell<Option<u8>>,
     asked: Cell<Option<Instant>>,
     music: adw::SwitchRow,
@@ -187,35 +187,7 @@ impl Editor {
     }
 
     fn show_status(&self) {
-        let (text, hint) = match (self.link.get(), self.charge.get()) {
-            (None, _) => (String::new(), String::new()),
-            (Some(usb::Link::Cable), _) => (
-                tr("Cable", "Кабель").into(),
-                tr(
-                    "Connected with a cable. The keyboard reports its charge only over 2.4 GHz",
-                    "Подключена кабелем. Заряд клавиатура сообщает только по 2,4 ГГц",
-                )
-                .into(),
-            ),
-            (Some(usb::Link::Radio), None) => (
-                tr("2.4 GHz", "2,4 ГГц").into(),
-                tr(
-                    "Connected over 2.4 GHz. The charge is not known yet",
-                    "Подключена по 2,4 ГГц. Заряд пока неизвестен",
-                )
-                .into(),
-            ),
-            (Some(usb::Link::Radio), Some(charge)) => (
-                trf!("2.4 GHz · {charge}%", "2,4 ГГц · {charge} %"),
-                trf!(
-                    "Connected over 2.4 GHz. Battery: {charge}%",
-                    "Подключена по 2,4 ГГц. Заряд батареи: {charge} %"
-                ),
-            ),
-        };
-        self.status.set_visible(!text.is_empty());
-        self.status.set_text(&text);
-        self.status.set_tooltip_text(Some(&hint));
+        self.status.show(self.link.get(), self.charge.get());
     }
 
     /// Creates the pages anew from the saved settings.
@@ -641,7 +613,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(TITLE)
-        .default_width(900)
+        .default_width(1000)
         .default_height(720)
         .width_request(360)
         .height_request(420)
@@ -886,12 +858,8 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .policy(adw::ViewSwitcherPolicy::Wide)
         .build();
     let header = adw::HeaderBar::builder().title_widget(&switcher).build();
-    let status = gtk::Label::builder()
-        .css_classes(["numeric"])
-        .margin_start(6)
-        .visible(false)
-        .build();
-    header.pack_start(&status);
+    let status = Status::new();
+    header.pack_start(&status.widget);
     let banner = adw::Banner::new("");
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
@@ -912,23 +880,28 @@ fn build(app: &adw::Application) -> Rc<Editor> {
     layout.set_content(Some(&toasts));
     window.set_content(Some(&layout));
 
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        700.0,
-        adw::LengthUnit::Sp,
-    ));
-    narrow.add_setter(
-        &columns,
-        "orientation",
-        Some(&gtk::Orientation::Vertical.to_value()),
-    );
-    narrow.add_setter(&bar, "reveal", Some(&true.to_value()));
-    narrow.add_setter(
-        &header,
-        "title-widget",
-        Some(&None::<gtk::Widget>.to_value()),
-    );
-    window.add_breakpoint(narrow);
+    // Only the last matching breakpoint works, so the narrow one repeats the other.
+    for (width, stacked) in [(940.0, false), (700.0, true)] {
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            width,
+            adw::LengthUnit::Sp,
+        ));
+        if stacked {
+            narrow.add_setter(
+                &columns,
+                "orientation",
+                Some(&gtk::Orientation::Vertical.to_value()),
+            );
+        }
+        narrow.add_setter(&bar, "reveal", Some(&true.to_value()));
+        narrow.add_setter(
+            &header,
+            "title-widget",
+            Some(&None::<gtk::Widget>.to_value()),
+        );
+        window.add_breakpoint(narrow);
+    }
 
     let editor = Rc::new(Editor {
         state: RefCell::new(State::default()),
