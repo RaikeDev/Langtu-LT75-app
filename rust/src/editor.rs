@@ -2,7 +2,7 @@ use crate::lang::{tr, trf};
 use crate::pages::{self, Page, Request, Submit, slider};
 use crate::status::Status;
 use crate::store::{self, Saved};
-use crate::{TITLE, clock, image, keyboard, macro_page, upload_payload, usb};
+use crate::{TITLE, clock, image, keyboard, macro_page, upload_payload, usb, window};
 use adw::prelude::*;
 use gtk::{cairo, gdk, gio, glib, graphene, pango};
 use std::cell::{Cell, RefCell};
@@ -64,6 +64,19 @@ enum Work {
     Replace(Result<String, String>),
     Battery(Option<u8>),
     Progress(f64),
+}
+
+/// What each system arranges in the window in its own way.
+pub struct Parts<'a> {
+    pub window: &'a adw::ApplicationWindow,
+    pub stack: &'a adw::ViewStack,
+    pub content: &'a adw::ToastOverlay,
+    pub status: &'a gtk::Box,
+    pub banner: &'a adw::Banner,
+    pub progress: &'a gtk::ProgressBar,
+    /// Apply in a narrow window and in one as narrow as a phone. Only the last matching one
+    /// works, so the second repeats the first.
+    pub narrow: &'a [adw::Breakpoint; 2],
 }
 
 struct Editor {
@@ -853,13 +866,7 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         stack.add_titled_with_icon(page, Some(name), title, icon);
     }
 
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Wide)
-        .build();
-    let header = adw::HeaderBar::builder().title_widget(&switcher).build();
     let status = Status::new();
-    header.pack_start(&status.widget);
     let banner = adw::Banner::new("");
     let progress = gtk::ProgressBar::builder()
         .show_text(true)
@@ -869,38 +876,31 @@ fn build(app: &adw::Application) -> Rc<Editor> {
         .margin_end(18)
         .visible(false)
         .build();
-    let bar = adw::ViewSwitcherBar::builder().stack(&stack).build();
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&stack));
-    let layout = adw::ToolbarView::new();
-    layout.add_top_bar(&header);
-    layout.add_top_bar(&banner);
-    layout.add_bottom_bar(&progress);
-    layout.add_bottom_bar(&bar);
-    layout.set_content(Some(&toasts));
-    window.set_content(Some(&layout));
-
-    // Only the last matching breakpoint works, so the narrow one repeats the other.
-    for (width, stacked) in [(940.0, false), (700.0, true)] {
-        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+    let narrow = [940.0, 700.0].map(|width| {
+        adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             width,
             adw::LengthUnit::Sp,
-        ));
-        if stacked {
-            narrow.add_setter(
-                &columns,
-                "orientation",
-                Some(&gtk::Orientation::Vertical.to_value()),
-            );
-        }
-        narrow.add_setter(&bar, "reveal", Some(&true.to_value()));
-        narrow.add_setter(
-            &header,
-            "title-widget",
-            Some(&None::<gtk::Widget>.to_value()),
-        );
-        window.add_breakpoint(narrow);
+        ))
+    });
+    narrow[1].add_setter(
+        &columns,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    window::arrange(&Parts {
+        window: &window,
+        stack: &stack,
+        content: &toasts,
+        status: &status.widget,
+        banner: &banner,
+        progress: &progress,
+        narrow: &narrow,
+    });
+    for breakpoint in narrow {
+        window.add_breakpoint(breakpoint);
     }
 
     let editor = Rc::new(Editor {

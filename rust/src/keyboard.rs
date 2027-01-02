@@ -11,7 +11,7 @@ const STYLE: &str = "
 
 pub fn install_style() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(STYLE);
+    provider.load_from_string(&format!("{STYLE}{}", crate::window::STYLE));
     add_provider(&provider);
 }
 

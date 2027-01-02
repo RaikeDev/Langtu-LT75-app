@@ -17,6 +17,9 @@ mod pages;
 mod status;
 mod store;
 mod usb;
+#[cfg_attr(windows, path = "window_windows.rs")]
+#[cfg_attr(not(windows), path = "window_linux.rs")]
+mod window;
 
 use lang::{tr, trf};
 use std::error::Error;
