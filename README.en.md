@@ -40,7 +40,7 @@ Without arguments the program opens a window with four tabs:
 
 The program cannot read settings from the keyboard, so it shows the last ones it wrote. They are stored in `~/.config/langtu-screen/keyboard.ini`, on Windows in `%LOCALAPPDATA%\langtu-screen\keyboard.ini`. Macros, the Fn layer and music lighting are not supported.
 
-Writing a picture, the clock and the settings are tested on the keyboard itself under Linux. Animations, lighting, key remapping and Windows are not tested yet.
+Writing pictures and animations, the clock, lighting, key remapping and settings are tested on the keyboard itself under Linux. Windows is not tested yet.
 
 The language of the window and commands, English or Russian, follows the system. You can choose another one on the Settings tab, it applies after the program is restarted.
 
