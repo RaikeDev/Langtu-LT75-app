@@ -190,7 +190,6 @@ pub fn lighting(light: Light, colors: Colors, music: &adw::SwitchRow, submit: Su
     let sound = adw::PreferencesGroup::new();
     sound.add(music);
     // shortcut: no sound recording on Windows yet, add it together with a way to test it there.
-    sound.set_visible(cfg!(not(windows)));
 
     let page = page(&[&group, &painting]);
     // Below the button, which does not apply to the music.
