@@ -2,22 +2,11 @@
 
 use crate::TITLE;
 use crate::editor::Parts;
+use crate::keyboard::add_provider;
 use adw::prelude::*;
 use gtk::glib;
 
 pub const STYLE: &str = "
-:root {
-  --window-bg-color: #f3f3f3; --window-fg-color: #1b1b1b;
-  --headerbar-bg-color: #f3f3f3; --card-bg-color: #fdfdfd; --card-shade-color: #e9e9e9;
-  --popover-bg-color: #fbfbfb; --dialog-bg-color: #fbfbfb;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --window-bg-color: #202020; --window-fg-color: #ffffff;
-    --headerbar-bg-color: #202020; --card-bg-color: #2b2b2b; --card-shade-color: #1d1d1d;
-    --popover-bg-color: #2c2c2c; --dialog-bg-color: #2b2b2b;
-  }
-}
 window, button, entry, label { font-family: 'Segoe UI Variable', 'Segoe UI'; }
 button, button.pill, spinbutton, toggle-group, toggle-group toggle, .key { border-radius: 4px; }
 button, toggle { font-weight: normal; }
@@ -38,7 +27,31 @@ headerbar windowcontrols > button:hover { background: alpha(currentColor, 0.08);
 headerbar windowcontrols > button.close:hover { background: #c42b1c; color: white; }
 ";
 
+const LIGHT: &str = ":root {
+  --window-bg-color: #f3f3f3; --window-fg-color: #1b1b1b;
+  --headerbar-bg-color: #f3f3f3; --card-bg-color: #fdfdfd; --card-shade-color: #e9e9e9;
+  --popover-bg-color: #fbfbfb; --dialog-bg-color: #fbfbfb;
+}";
+const DARK: &str = ":root {
+  --window-bg-color: #202020; --window-fg-color: #ffffff;
+  --headerbar-bg-color: #202020; --card-bg-color: #2b2b2b; --card-shade-color: #1d1d1d;
+  --popover-bg-color: #2c2c2c; --dialog-bg-color: #2b2b2b;
+}";
+
+/// Follows the light or dark mode of the system.
+fn install_colors() {
+    let provider = gtk::CssProvider::new();
+    add_provider(&provider);
+    let manager = adw::StyleManager::default();
+    let load = move |manager: &adw::StyleManager| {
+        provider.load_from_string(if manager.is_dark() { DARK } else { LIGHT });
+    };
+    load(&manager);
+    manager.connect_dark_notify(load);
+}
+
 pub fn arrange(parts: &Parts) {
+    install_colors();
     parts.window.set_default_width(1120);
     let title = gtk::Label::builder()
         .label(TITLE)

@@ -15,7 +15,7 @@ pub fn install_style() {
     add_provider(&provider);
 }
 
-fn add_provider(provider: &gtk::CssProvider) {
+pub fn add_provider(provider: &gtk::CssProvider) {
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("the window is already on a display"),
         provider,
