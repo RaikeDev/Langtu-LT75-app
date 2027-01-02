@@ -2,7 +2,7 @@
 
 [Русский](README.md)
 
-`langtu-screen` sets up the LT75 Pro keyboard: it puts pictures and animations on the small screen, syncs the clock, controls the lighting and remaps keys. This is an unofficial project. It works over the USB cable only.
+`langtu-screen` sets up the LT75 Pro keyboard: it puts pictures and animations on the small screen, syncs the clock, controls the lighting, remaps keys and records macros. This is an unofficial project. It works over the USB cable and the 2.4 GHz receiver, not over Bluetooth.
 
 It was made because the vendor's program froze for the author when changing the picture on the screen, and its interface turned out to be inconvenient.
 
@@ -21,26 +21,31 @@ Ready-made files are in [Releases](https://github.com/RaikeDev/Langtu-LT75-app/r
 
 | System | File | What to do |
 | --- | --- | --- |
-| Windows 10 and 11 | `langtu-screen-…-windows-x86_64.zip` | unpack the whole folder and run `langtu-screen.exe` |
+| Windows 10 and 11 | `langtu-screen-…-windows-x86_64-setup.exe` | run it, the program appears in the Start menu |
+| Windows without installing | `langtu-screen-…-windows-x86_64.zip` | unpack the whole folder and run `langtu-screen.exe` |
 | Debian 13, Ubuntu 25.04 and newer | `langtu-screen-…-linux-x86_64.deb` | `sudo apt install ./langtu-screen-…-linux-x86_64.deb` |
+| Fedora 42 and newer | `langtu-screen-…-linux-x86_64.rpm` | `sudo dnf install ./langtu-screen-…-linux-x86_64.rpm` |
 | Other Linux | `langtu-screen-…-linux-x86_64.tar.gz` | unpack and run `sudo ./install.sh` |
 
-Linux needs GTK 4.16, libadwaita 1.7, glibc 2.41 or newer and a local graphical session with systemd-logind, which gives access to the keyboard. There is no access over SSH. After installing, reconnect the cable and check the access: `langtu-screen status`.
+Linux needs GTK 4.16, libadwaita 1.7, glibc 2.41 or newer and a local graphical session with systemd-logind, which gives access to the keyboard. There is no access over SSH. After installing, reconnect the cable or the receiver and check the access: `langtu-screen status`.
 
-The Windows file is not signed, so SmartScreen may show a warning. Close the vendor's program before writing: on Windows `langtu-screen` cannot see that the keyboard is in use by it.
+The Windows files are not signed, so SmartScreen may show a warning. Close the vendor's program before writing: on Windows `langtu-screen` cannot see that the keyboard is in use by it.
 
 ## Usage
 
-Without arguments the program opens a window with four tabs:
+Without arguments the program opens a window with five tabs:
 
-- **Screen**: crop, rotation, animation speed and writing to a slot.
-- **Lighting**: 19 effects with colour, brightness, speed and direction, a separate colour for each key, off.
-- **Keys**: replace a key with another key or combination, a mouse button, music and volume control, or disable it. Writing replaces the whole main layer, Fn combinations stay the same.
-- **Settings**: clock, program language, sleep time, key response delay, blocking of Win, Alt + Tab and Alt + F4.
+- **Screen**: crop, rotation, text over the picture, animation speed, writing to a slot and saving as GIF.
+- **Lighting**: 19 effects with colour, brightness, speed and direction, a separate colour for each key, lighting that follows the music, off.
+- **Keys**: replace a key with another key or combination, a mouse button, music and volume control, a macro, or disable it. The main layer and the layer with the Fn key are written separately, each as a whole.
+- **Macros**: recorded presses with pauses, keys and mouse buttons.
+- **Settings**: profiles, restoring the default settings, clock, program language, sleep time, key response delay, blocking of Win, Alt + Tab and Alt + F4.
 
-The program cannot read settings from the keyboard, so it shows the last ones it wrote. They are stored in `~/.config/langtu-screen/keyboard.ini`, on Windows in `%LOCALAPPDATA%\langtu-screen\keyboard.ini`. Macros, the Fn layer and music lighting are not supported.
+The program cannot read settings from the keyboard, so it shows the last ones it wrote. They are stored in `~/.config/langtu-screen/keyboard.ini`, on Windows in `%LOCALAPPDATA%\langtu-screen\keyboard.ini`.
 
-Writing pictures and animations, the clock, lighting, key remapping and settings are tested on the keyboard itself under Linux. Windows is not tested yet.
+Writing to the screen, a separate colour for each key and music lighting work only over the cable. The keyboard reports its charge only over 2.4 GHz. On Linux music lighting needs the program `parec` from the PulseAudio tools.
+
+Writing pictures and animations, the clock, lighting, keys, macros and settings are tested on the keyboard itself under Linux over the cable. Writing over 2.4 GHz, music lighting and Windows are not tested yet.
 
 The language of the window and commands, English or Russian, follows the system. You can choose another one on the Settings tab, it applies after the program is restarted.
 
@@ -68,7 +73,7 @@ bash packaging/linux.sh
 On Windows, build in an MSYS2 UCRT64 window:
 
 ```bash
-pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,rust,gtk4,libadwaita,librsvg,pkgconf}
+pacman -S --needed mingw-w64-ucrt-x86_64-{gcc,rust,gtk4,libadwaita,librsvg,nsis,pkgconf}
 bash packaging/windows.sh
 ```
 
