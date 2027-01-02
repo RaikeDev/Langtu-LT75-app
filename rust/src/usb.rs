@@ -55,8 +55,10 @@ fn command(control: &Hid, opcode: u8, slot: u8, argument: u16) -> io::Result<()>
         sleep(Duration::from_millis(5));
         let mut reply = [0; REPORT_SIZE + 1];
         let n = control.get_feature(&mut reply)?;
-        if is_command_ack(&reply[..n.min(reply.len())], opcode) {
-            return Ok(());
+        match command_reply(&reply[..n.min(reply.len())], opcode) {
+            Some(1) => return Ok(()),
+            Some(0xff) => break,
+            _ => {}
         }
     }
     Err(failure(trf!(
@@ -65,16 +67,24 @@ fn command(control: &Hid, opcode: u8, slot: u8, argument: u16) -> io::Result<()>
     )))
 }
 
-fn operation(control: &Hid, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+/// Runs the action between the commands that open and close a write.
+fn operation(control: &Hid, mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     if !control.lock()? {
         return Err(failure(tr(
             "Another program is using the keyboard. Close it and try again.",
             "Клавиатура занята другой программой. Закрой её и повтори.",
         )));
     }
-    let result = command(control, 0x18, 0, 0).and_then(|()| action());
-    let finish = command(control, 0x02, 0, 0);
-    result.and(finish)
+    // The keyboard now and then rejects correct data on closing and accepts it when it is repeated.
+    let mut attempt = 1;
+    loop {
+        let result = command(control, 0x18, 0, 0).and_then(|()| action());
+        let finish = command(control, 0x02, 0, 0);
+        if result.is_err() || finish.is_ok() || attempt == 3 {
+            return result.and(finish);
+        }
+        attempt += 1;
+    }
 }
 
 pub fn clock() -> io::Result<()> {
@@ -409,10 +419,11 @@ fn is_chunk_ack(report: &Report) -> bool {
     report.starts_with(&[1, 0x5a, 2])
 }
 
-fn is_command_ack(reply: &[u8], opcode: u8) -> bool {
+/// The keyboard's answer to the command: 1 is accepted, 0xff is rejected.
+fn command_reply(reply: &[u8], opcode: u8) -> Option<u8> {
     // The report may be preceded by its zero ID.
     let reply = reply.strip_prefix(&[0]).unwrap_or(reply);
-    reply.len() >= 4 && reply[..2] == [4, opcode] && reply[3] == 1
+    (reply.len() >= 4 && reply[..2] == [4, opcode]).then(|| reply[3])
 }
 
 #[cfg(test)]
@@ -420,12 +431,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_successful_replies_confirm_a_command() {
-        assert!(is_command_ack(&[4, 0x18, 0, 1], 0x18));
-        assert!(is_command_ack(&[0, 4, 0x18, 0, 1], 0x18));
-        assert!(!is_command_ack(&[0, 4, 0x18, 0, 0], 0x18));
-        assert!(!is_command_ack(&[0, 4, 0x02, 0, 1], 0x18));
-        assert!(!is_command_ack(&[0, 4, 0x18], 0x18));
+    fn a_reply_is_matched_to_its_command() {
+        assert_eq!(command_reply(&[4, 0x18, 0, 1], 0x18), Some(1));
+        assert_eq!(command_reply(&[0, 4, 0x18, 0, 1], 0x18), Some(1));
+        assert_eq!(command_reply(&[0, 4, 0x18, 0, 0], 0x18), Some(0));
+        assert_eq!(command_reply(&[0, 4, 0x02, 0, 0xff], 0x02), Some(0xff));
+        assert_eq!(command_reply(&[0, 4, 0x02, 0, 1], 0x18), None);
+        assert_eq!(command_reply(&[0, 4, 0x18], 0x18), None);
     }
 
     const LIGHT: Light = Light {
