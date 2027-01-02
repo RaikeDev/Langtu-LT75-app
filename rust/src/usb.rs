@@ -75,15 +75,16 @@ fn operation(control: &Hid, mut action: impl FnMut() -> io::Result<()>) -> io::R
             "Клавиатура занята другой программой. Закрой её и повтори.",
         )));
     }
-    // The keyboard now and then rejects correct data on closing and accepts it when it is repeated.
+    // The keyboard now and then rejects a correct write and accepts it when it is repeated.
     let mut attempt = 1;
     loop {
         let result = command(control, 0x18, 0, 0).and_then(|()| action());
-        let finish = command(control, 0x02, 0, 0);
-        if result.is_err() || finish.is_ok() || attempt == 3 {
-            return result.and(finish);
+        let result = result.and(command(control, 0x02, 0, 0));
+        if result.is_ok() || attempt == 3 {
+            return result;
         }
         attempt += 1;
+        sleep(Duration::from_millis(100));
     }
 }
 
