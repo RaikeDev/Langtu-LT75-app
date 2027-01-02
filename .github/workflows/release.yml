@@ -55,6 +55,11 @@ jobs:
           $window = Start-Process "$folder/langtu-screen.exe" -PassThru
           Start-Sleep 10
           if ($window.HasExited) { throw "The installed program does not stay open" }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [Windows.Forms.Screen]::PrimaryScreen.Bounds.Size
+          $picture = [Drawing.Bitmap]::new($size.Width, $size.Height)
+          [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $size)
+          $picture.Save("$PWD/window.png")
           $window.Kill()
           $window.WaitForExit()
           Start-Process "$folder/uninstall.exe" "/S _?=$($folder.Replace('/', '\'))" -Wait
@@ -66,6 +71,10 @@ jobs:
             dist/*.zip
             dist/*.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-screenshot
+          path: window.png
 
   fedora:
     needs: linux
@@ -88,6 +97,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: '{linux,windows}'
           merge-multiple: true
       - run: cd dist && sha256sum langtu-screen-* > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes dist/*
